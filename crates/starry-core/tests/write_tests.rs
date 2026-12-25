@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use serde_yaml_ng::Value;
-use starry::{
+use starry_core::{
     HostConfig, SshConfig, StarryConfig, StarryError, get_path, load_tree, remove_host,
     remove_value, set_host, set_value,
 };

@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod config;
 pub mod hosts;
+pub mod init;
 
 use std::path::PathBuf;
 
@@ -55,6 +56,9 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Инициализировать папку конфигурации (создаёт `starry` и `hosts.yml`)
+    Init(init::InitArgs),
+
     /// Работа с YAML-деревом конфигурации (show, get, set, rm, validate, export, import)
     Config(config::ConfigArgs),
 
@@ -77,9 +81,10 @@ pub fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         non_interactive: cli.non_interactive,
     };
     match cli.command {
+        Commands::Init(args) => init::run(args, &ctx),
         Commands::Config(args) => config::run(args, &ctx),
         Commands::Hosts(args) => hosts::run(args, &ctx),
-        Commands::Agent(args) => agent::run(args),
+        Commands::Agent(args) => agent::run(args, &ctx),
     }
 }
 

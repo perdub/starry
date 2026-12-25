@@ -1,4 +1,4 @@
-use starry::{collect_status, parse_ip_brief_addr, parse_proc_net_dev};
+use starry_core::{collect_status, parse_ip_brief_addr, parse_proc_net_dev};
 
 #[test]
 fn parses_proc_net_dev_counters() {

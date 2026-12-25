@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use starry::{
+use starry_core::{
     HostConfig, SshConfig, StarryError, generate_ed25519_keypair, generate_host_name,
     parse_host_stats, validate_unix_username,
 };

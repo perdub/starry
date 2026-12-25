@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use starry::{StarryError, get_path, load_tree};
+use starry_core::{StarryError, get_path, load_tree};
 use tempfile::tempdir;
 
 fn write(base: &Path, rel: &str, content: &str) {

@@ -355,11 +355,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
-name = "starry"
+name = "starry-agent"
+version = "0.1.2"
+dependencies = [
+ "clap",
+ "serde_json",
+ "starry-core",
+]
+
+[[package]]
+name = "starry-cli"
+version = "0.1.2"
+dependencies = [
+ "clap",
+ "serde_json",
+ "serde_yaml_ng",
+ "starry-core",
+ "tempfile",
+]
+
+[[package]]
+name = "starry-core"
 version = "0.1.2"
 dependencies = [
  "base64",
- "clap",
  "flate2",
  "serde",
  "serde_json",

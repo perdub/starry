@@ -5,7 +5,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use starry::{StarryError, export_bundle, import_bundle};
+use starry_core::{StarryError, export_bundle, import_bundle};
 use tempfile::tempdir;
 
 #[test]

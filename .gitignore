@@ -2,6 +2,12 @@
 /target/
 **/*.rs.bk
 
+# NuGet wrapper build artifacts
+/packaging/nuget/bin/
+/packaging/nuget/obj/
+/packaging/nuget/native/
+/nupkg/
+
 # IDE / editors
 .idea/
 .vscode/

@@ -28,6 +28,52 @@ fn help_works_for_root_and_groups() {
 }
 
 #[test]
+fn init_creates_starry_and_hosts_files_and_validates() {
+    let dir = tempdir().unwrap();
+    let target = dir.path().join("new-cluster");
+    let p = target.to_str().unwrap();
+
+    let out = bin().args(["init", p]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(target.join("starry").is_file());
+    assert!(target.join("hosts.yml").is_file());
+
+    // Повторный запуск без --force не затирает существующий файл.
+    fs::write(target.join("starry"), "version: \"1.0\"\ncustom: true\n").unwrap();
+    let out = bin().args(["init", p]).output().unwrap();
+    assert!(out.status.success());
+    assert!(
+        fs::read_to_string(target.join("starry"))
+            .unwrap()
+            .contains("custom: true")
+    );
+
+    // config validate проходит сразу.
+    let out = bin()
+        .args(["-c", p, "config", "validate"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // С --force файл перезаписывается шаблоном.
+    let out = bin().args(["init", p, "--force"]).output().unwrap();
+    assert!(out.status.success());
+    assert!(
+        !fs::read_to_string(target.join("starry"))
+            .unwrap()
+            .contains("custom: true")
+    );
+}
+
+#[test]
 fn cli_end_to_end_config_hosts_bundle_and_agent_flow() {
     let dir = tempdir().unwrap();
     fs::write(dir.path().join("starry"), "version: \"1.0\"\n").unwrap();

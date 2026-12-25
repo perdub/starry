@@ -1,0 +1,20 @@
+[package]
+name = "starry-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "starry"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+starry-core.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

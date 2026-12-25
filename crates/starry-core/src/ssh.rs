@@ -272,6 +272,98 @@ pub fn run_ssh(host: &HostConfig, remote_cmd: &str) -> Result<String, StarryErro
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Атомарно загружает произвольные байты в `remote_path` по SSH через `stdin` (без `scp`).
+pub fn upload_bytes(
+    host: &HostConfig,
+    remote_path: &str,
+    data: &[u8],
+    mode: &str,
+) -> Result<(), StarryError> {
+    use std::io::Write;
+
+    let tmp = TempDirGuard::new("starry-upload")?;
+    let mut cmd = Command::new("ssh");
+    cmd.args([
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        "ConnectTimeout=5",
+        "-o",
+        "NumberOfPasswordPrompts=1",
+        "-p",
+        &host.ssh.port.to_string(),
+    ]);
+
+    if let Some(key) = &host.ssh.key {
+        let key_path = tmp.path().join("id_key");
+        fs::write(&key_path, key).map_err(|source| StarryError::Io {
+            path: key_path.clone(),
+            source,
+        })?;
+        set_mode(&key_path, 0o600)?;
+        cmd.args([
+            "-o",
+            "BatchMode=yes",
+            "-i",
+            key_path.to_str().unwrap_or_default(),
+        ]);
+    } else if let Some(password) = &host.ssh.password {
+        let askpass_path = write_askpass_script(tmp.path())?;
+        cmd.args(["-o", "PubkeyAuthentication=no"]);
+        cmd.env("SSH_ASKPASS", &askpass_path);
+        cmd.env("SSH_ASKPASS_REQUIRE", "force");
+        cmd.env("DISPLAY", ":0");
+        cmd.env("STARRY_SSH_PASSWORD", password);
+    } else {
+        return Err(StarryError::Validation(
+            "у хоста не указан ни `ssh.password`, ни `ssh.key`".to_string(),
+        ));
+    }
+
+    let sudo = if host.ssh.login == "root" {
+        ""
+    } else {
+        "sudo -n "
+    };
+    let escaped_path = remote_path.replace('\'', "'\\''");
+    let remote_cmd = format!(
+        "set -eu; tmp=$(mktemp); trap 'rm -f \"$tmp\"' EXIT; cat > \"$tmp\"; {sudo}chmod {mode} \"$tmp\"; {sudo}mv \"$tmp\" '{escaped_path}'"
+    );
+
+    let target = format!("{}@{}", host.ssh.login, host.address);
+    cmd.arg(&target)
+        .arg(&remote_cmd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| StarryError::Ssh(format!("не удалось запустить `ssh` для {target}: {e}")))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(data)
+            .map_err(|e| StarryError::Ssh(format!("ошибка передачи данных на {target}: {e}")))?;
+    }
+
+    let output = child
+        .wait_with_output()
+        .map_err(|e| StarryError::Ssh(format!("ошибка ожидания `ssh` для {target}: {e}")))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let msg = stderr.trim();
+        return Err(StarryError::Ssh(if msg.is_empty() {
+            format!("загрузка на {target} завершилась с кодом {}", output.status)
+        } else {
+            format!("{target}: {msg}")
+        }));
+    }
+
+    Ok(())
+}
+
 #[cfg(unix)]
 fn write_askpass_script(dir: &Path) -> Result<PathBuf, StarryError> {
     let path = dir.join("askpass.sh");

@@ -14,7 +14,12 @@ curl -fsSL https://raw.githubusercontent.com/perdub/starry/dev/install.sh | sh
 irm https://raw.githubusercontent.com/perdub/starry/dev/install.ps1 | iex
 ```
 
-Скрипты скачивают актуальный бинарник из GitHub Releases (`latest`) и проверяют `.sha256`.
+**NuGet (.NET Global Tool `starrycli`):**
+```bash
+dotnet tool install -g starrycli
+```
+
+Скрипты скачивают актуальный бинарник из GitHub Releases (`latest`) и проверяют `.sha256`. В релизные бинарники `starry` уже встроен демон `starry-agent`.
 
 ## Как устроена папка конфигурации
 
@@ -33,6 +38,9 @@ irm https://raw.githubusercontent.com/perdub/starry/dev/install.ps1 | iex
 - `--non-interactive` (алиас `--notinteractive`) — не задавать вопросы, требовать параметры через флаги.
 
 ```bash
+# Инициализация новой или существующей папки
+starry init [path] [--force]                     # создать `starry` и `hosts.yml`
+
 # Работа с деревом конфигурации
 starry config show [--format yaml|json]          # собрать и вывести дерево (алиас: dump)
 starry config validate                           # проверить YAML-дерево и схему хостов
@@ -49,7 +57,10 @@ starry hosts add bocchi --non-interactive --address 198.51.100.10 --login root -
 starry hosts add --non-interactive --address 198.51.100.10 --login root --password secret --bootstrap --user starry
 starry hosts rm <name>                           # удалить хост
 
-# Серверный агент (демон мониторинга и сети)
+# Серверный агент (отдельный бинарник starry-agent, встроенный в релизный CLI)
+starry agent info                                # проверить, встроен ли starry-agent
+starry agent deploy <host> [--no-service]        # скопировать по SSH и запустить systemd-юнит
+starry agent deploy --all                        # развернуть на все хосты
 starry agent status [--format text|json]         # снимок CPU/RAM/сетевых интерфейсов
 starry agent run [--interval 15]                 # цикл мониторинга (JSON-строки)
 

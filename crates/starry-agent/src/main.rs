@@ -1,27 +1,26 @@
-use clap::{Args, Subcommand, ValueEnum};
-use starry::{collect_status, run_monitor_loop};
+use std::process::ExitCode;
 
-#[derive(Debug, Args)]
+use clap::{Parser, Subcommand, ValueEnum};
+use starry_core::{collect_status, run_monitor_loop};
+
+#[derive(Debug, Parser)]
 #[command(
-    about = "Серверный демон для мониторинга ресурсов и сети",
-    after_help = "\
-Примеры:
-  starry agent status
-  starry agent status --format json
-  starry agent run --interval 15"
+    name = "starry-agent",
+    version,
+    about = "Демон Starry для мониторинга сервера и управления сетью"
 )]
-pub struct AgentArgs {
+struct AgentCli {
     #[command(subcommand)]
-    pub action: AgentAction,
+    command: AgentCommand,
 }
 
 #[derive(Debug, Subcommand)]
-pub enum AgentAction {
+enum AgentCommand {
     /// Показать текущее состояние сервера и сетевых интерфейсов
     Status {
         /// Формат вывода
-        #[arg(short, long, value_enum, default_value_t = AgentFormat::Text)]
-        format: AgentFormat,
+        #[arg(short, long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
     },
 
     /// Запустить цикл мониторинга (выводит JSON-снимки раз в N секунд)
@@ -33,20 +32,31 @@ pub enum AgentAction {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
-pub enum AgentFormat {
+enum OutputFormat {
     Text,
     Json,
 }
 
-pub fn run(args: AgentArgs) -> Result<(), Box<dyn std::error::Error>> {
-    match args.action {
-        AgentAction::Status { format } => {
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("Ошибка: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let cli = AgentCli::parse();
+    match cli.command {
+        AgentCommand::Status { format } => {
             let status = collect_status();
             match format {
-                AgentFormat::Json => {
+                OutputFormat::Json => {
                     println!("{}", serde_json::to_string_pretty(&status)?);
                 }
-                AgentFormat::Text => {
+                OutputFormat::Text => {
                     let mem = match (status.mem_used_mib, status.mem_total_mib) {
                         (Some(u), Some(t)) => format!("{u}/{t} MiB"),
                         _ => "?".to_string(),
@@ -74,6 +84,6 @@ pub fn run(args: AgentArgs) -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(())
         }
-        AgentAction::Run { interval } => run_monitor_loop(interval),
+        AgentCommand::Run { interval } => run_monitor_loop(interval),
     }
 }

@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
-use starry::{
+use starry_core::{
     FieldSpec, HostConfig, SshConfig, StarryConfig, StarryError, bootstrap_user,
     generate_ed25519_keypair, generate_host_name, load_tree, probe_host, remove_host,
     resolve_field, set_host,

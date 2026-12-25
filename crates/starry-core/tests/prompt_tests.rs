@@ -1,6 +1,6 @@
 use std::io::Cursor;
 
-use starry::{FieldSpec, StarryError, resolve_field_with_io};
+use starry_core::{FieldSpec, StarryError, resolve_field_with_io};
 
 const REQ_ADDR: FieldSpec<'static> = FieldSpec {
     flag: "--address",

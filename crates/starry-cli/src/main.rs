@@ -1,4 +1,5 @@
 mod cli;
+mod embedded;
 
 use std::process::ExitCode;
 

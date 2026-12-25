@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use serde_yaml_ng::Value;
-use starry::{
+use starry_core::{
     StarryConfig, StarryError, export_bundle, get_path, import_bundle, load_tree, remove_value,
     set_value,
 };

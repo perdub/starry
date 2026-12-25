@@ -1,19 +1,27 @@
-[package]
-name = "starry"
+[workspace]
+resolver = "3"
+members = [
+    "crates/starry-core",
+    "crates/starry-agent",
+    "crates/starry-cli",
+]
+
+[workspace.package]
 version = "0.1.2"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/perdub/starry"
 
-[dependencies]
+[workspace.dependencies]
 base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive"] }
 flate2 = "1.1.11"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 serde_yaml_ng = "0.10.0"
-thiserror = "2.0.24"
-
-[dev-dependencies]
 tempfile = "3.27.0"
+thiserror = "2.0.24"
+starry-core = { path = "crates/starry-core" }
 
 [profile.release]
 lto = true
