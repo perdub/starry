@@ -9,10 +9,21 @@ use starry::{
     remove_value, set_host, set_value,
 };
 
+const BUILD_VERSION: &str = concat!(
+    env!("STARRY_BUILD_VERSION"),
+    " (",
+    env!("STARRY_GIT_COMMIT"),
+    " @ ",
+    env!("STARRY_GIT_BRANCH"),
+    ") [",
+    env!("STARRY_TARGET"),
+    "]"
+);
+
 #[derive(Debug, Parser)]
 #[command(
     name = "starry",
-    version,
+    version = BUILD_VERSION,
     about = "Загрузчик, редактор и валидатор YAML-дерева конфигурации Starry"
 )]
 struct Cli {
@@ -163,6 +174,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
+    eprintln!("starry version {BUILD_VERSION}");
 
     match cli.command {
         Commands::Show { path, format } => {
