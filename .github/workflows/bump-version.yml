@@ -72,7 +72,7 @@ jobs:
               out.write(f"old={old}\n")
               out.write(f"new={new}\n")
           PY
-          cargo update --workspace --offline || cargo generate-lockfile --offline || cargo check --locked=false
+          cargo update --workspace
 
       - name: Commit and push version bump
         run: |
