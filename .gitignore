@@ -1,32 +1,12 @@
-# Deepwork metadata
-.slim/deepwork/
+# Rust
+/target/
+**/*.rs.bk
 
-# Build results
-[Bb]in/
-[Oo]bj/
-[Ll]og/
-[Ll]ogs/
-nupkg/
-*.nupkg
-publish-aot/
-
-
-
-# .NET / Rider / Visual Studio
-.vs/
+# IDE / editors
 .idea/
-*.user
-*.userosscache
-*.sln.docstates
 .vscode/
+*.swp
 
-# Node / VitePress
-node_modules/
-dist/
-cache/
-.vitepress/dist/
-.vitepress/cache/
-
-# OS files
+# OS
 .DS_Store
 Thumbs.db
