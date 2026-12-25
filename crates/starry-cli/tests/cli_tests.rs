@@ -33,7 +33,7 @@ fn init_creates_starry_and_hosts_files_and_validates() {
     let target = dir.path().join("new-cluster");
     let p = target.to_str().unwrap();
 
-    let out = bin().args(["init", p]).output().unwrap();
+    let out = bin().args(["init", "--init-dir", p]).output().unwrap();
     assert!(
         out.status.success(),
         "{}",
@@ -44,7 +44,7 @@ fn init_creates_starry_and_hosts_files_and_validates() {
 
     // Повторный запуск без --force не затирает существующий файл.
     fs::write(target.join("starry"), "version: \"1.0\"\ncustom: true\n").unwrap();
-    let out = bin().args(["init", p]).output().unwrap();
+    let out = bin().args(["init", "--init-dir", p]).output().unwrap();
     assert!(out.status.success());
     assert!(
         fs::read_to_string(target.join("starry"))
@@ -64,7 +64,10 @@ fn init_creates_starry_and_hosts_files_and_validates() {
     );
 
     // С --force файл перезаписывается шаблоном.
-    let out = bin().args(["init", p, "--force"]).output().unwrap();
+    let out = bin()
+        .args(["init", "--init-dir", p, "--force"])
+        .output()
+        .unwrap();
     assert!(out.status.success());
     assert!(
         !fs::read_to_string(target.join("starry"))

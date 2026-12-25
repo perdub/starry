@@ -39,7 +39,7 @@ dotnet tool install -g starrycli
 
 ```bash
 # Инициализация новой или существующей папки
-starry init [path] [--force]                     # создать `starry` и `hosts.yml`
+starry init [--init-dir <dir>] [--force]         # создать `starry` и `hosts.yml`
 
 # Работа с деревом конфигурации
 starry config show [--format yaml|json]          # собрать и вывести дерево (алиас: dump)
