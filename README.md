@@ -35,14 +35,29 @@ hosts:
 ## Команды
 
 ```bash
-cargo run -- show [path] [--format yaml|json]   # собрать и вывести дерево
-cargo run -- validate [path]                    # проверить YAML-дерево и схему хостов
-cargo run -- hosts [path]                       # список хостов (без раскрытия секретов)
-cargo run -- get <key> [path] [--format ...]    # получить значение по ключу
-cargo run -- set <key> <value> [path] [--raw]   # записать значение в конфигурацию
-cargo run -- rm <key> [path]                    # удалить ключ или смонтированный файл
-cargo run -- host add <name> --address <addr> --login <user> [--port 22] (--password <p> | --key <k> | --key-file <f>) [path]
-cargo run -- host rm <name> [path]              # удалить хост
+# Работа с деревом конфигурации
+starry config show [path] [--format yaml|json]   # собрать и вывести дерево (алиас: dump)
+starry config validate [path]                    # проверить YAML-дерево и схему хостов
+starry config get <key> [path] [--format ...]    # получить значение по ключу
+starry config set <key> <value> [path] [--raw]   # записать значение в конфигурацию
+starry config rm <key> [path]                    # удалить ключ или смонтированный файл
+
+# Работа с хостами
+starry hosts [ls] [path]                         # список хостов (без раскрытия секретов)
+starry hosts add <name> --address <addr> --login <user> [--port 22] (--password <p> | --key <k> | --key-file <f>) [path]
+starry hosts rm <name> [path]                    # удалить хост
+
+# Справка по любой группе или команде
+starry --help
+starry help config
+starry help hosts add
+```
+
+## Пуш в GitHub
+
+```bash
+./scripts/push.sh          # пушит текущую ветку через GITHUB_TOKEN1 или GITHUB_TOKEN
+./scripts/push.sh main     # или указанную ветку
 ```
 
 ## Проверки
