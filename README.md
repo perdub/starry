@@ -57,7 +57,7 @@ starry help hosts add
 
 ```bash
 ./scripts/push.sh          # пушит текущую ветку через GITHUB_TOKEN1 или GITHUB_TOKEN
-./scripts/push.sh main     # или указанную ветку
+./scripts/push.sh dev      # или указанную ветку
 ```
 
 ## Проверки
@@ -71,7 +71,7 @@ cargo build --release --locked
 
 ## Готовые бинарники
 
-На каждый коммит в `main` workflow [release.yml](.github/workflows/release.yml) собирает одиночные исполняемые файлы и обновляет релиз `latest` в GitHub Releases:
+На каждый коммит в `dev` workflow [release.yml](.github/workflows/release.yml) собирает одиночные исполняемые файлы и обновляет релиз `latest` в GitHub Releases:
 
 - `starry-linux-x86_64`
 - `starry-linux-aarch64`
