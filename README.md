@@ -1,8 +1,24 @@
 # Starry
 
-Перезапуск **Starry** с нуля на Rust: директория как YAML-дерево конфигурации и типизированное описание хостов с SSH.
+Перезапуск **Starry** с нуля на Rust: директория как YAML-дерево конфигурации, управление хостами по SSH, сжатый экспорт/импорт и лёгкий серверный агент.
+
+## Установка (одна строка)
+
+**Linux / macOS:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/perdub/starry/dev/install.sh | sh
+```
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/perdub/starry/dev/install.ps1 | iex
+```
+
+Скрипты скачивают актуальный бинарник из GitHub Releases (`latest`) и проверяют `.sha256`.
 
 ## Как устроена папка конфигурации
+
+По умолчанию `starry` работает в **текущей директории** (`.`). Для другой папки используйте глобальный флаг `-c / --config <dir>`.
 
 - В корне должен лежать файл `starry` (или `starry.yml` / `starry.yaml`) с базовым YAML-словарём.
 - Любая подпапка рекурсивно монтируется как вложенный YAML-словарь под своим именем.
@@ -10,43 +26,32 @@
 - Остальные файлы (например `hosts`, `key`, `nginx.conf`) читаются как UTF-8 текст и монтируются как строковый блок под полным именем файла.
 - Скрытые файлы и папки (начинающиеся с `.`) игнорируются.
 
-### Пример `starry`
-
-```yaml
-hosts:
-  bocchi:
-    address: 198.51.100.10
-    ssh:
-      login: root
-      port: 22
-      password: secret
-  nijika:
-    address: 198.51.100.11
-    ssh:
-      login: admin
-      port: 2222
-      key: |
-        -----BEGIN OPENSSH PRIVATE KEY-----
-        ...
-```
-
-То же самое можно разложить по файлам, например `hosts/ryo.yml` + файл `hosts/ryo/ssh/key` (его содержимое автоматически попадёт в `hosts.ryo.ssh.key`).
-
 ## Команды
+
+Глобальные флаги:
+- `-c, --config <dir>` — директория с конфигурацией (по умолчанию `.`).
+- `--non-interactive` (алиас `--notinteractive`) — не задавать вопросы, требовать параметры через флаги.
 
 ```bash
 # Работа с деревом конфигурации
-starry config show [path] [--format yaml|json]   # собрать и вывести дерево (алиас: dump)
-starry config validate [path]                    # проверить YAML-дерево и схему хостов
-starry config get <key> [path] [--format ...]    # получить значение по ключу
-starry config set <key> <value> [path] [--raw]   # записать значение в конфигурацию
-starry config rm <key> [path]                    # удалить ключ или смонтированный файл
+starry config show [--format yaml|json]          # собрать и вывести дерево (алиас: dump)
+starry config validate                           # проверить YAML-дерево и схему хостов
+starry config get <key> [--format yaml|json]     # получить значение по ключу
+starry config set <key> <value> [--raw]          # записать значение в конфигурацию
+starry config rm <key>                           # удалить ключ или смонтированный файл
+starry config export [-o starry.bundle]          # сжать всю папку в gzip + base64
+starry config import <bundle|file|-> [--overwrite] # разжать обратно в папку
 
 # Работа с хостами
-starry hosts ls [path] [--no-stats]              # список хостов с CPU/RAM/диском по SSH
-starry hosts add [name] --address <addr> --login <user> [--port 22] (--password <p> | --key <k> | --key-file <f>) [-c <dir>]
-starry hosts add --address <addr> --login root --password <p> --bootstrap [--user starry] [-c <dir>]
-starry hosts rm <name> [path]                    # удалить хост
+starry hosts ls [--no-stats]                     # список хостов с CPU/RAM/диском по SSH
+starry hosts add                                 # интерактивный опрос параметров по очереди
+starry hosts add bocchi --non-interactive --address 198.51.100.10 --login root --password secret
+starry hosts add --non-interactive --address 198.51.100.10 --login root --password secret --bootstrap --user starry
+starry hosts rm <name>                           # удалить хост
+
+# Серверный агент (демон мониторинга и сети)
+starry agent status [--format text|json]         # снимок CPU/RAM/сетевых интерфейсов
+starry agent run [--interval 15]                 # цикл мониторинга (JSON-строки)
 
 # Справка по любой группе или команде
 starry --help
@@ -66,18 +71,6 @@ starry help hosts add
 ```bash
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
-cargo test --locked
+cargo test --locked --all-targets
 cargo build --release --locked
 ```
-
-## Готовые бинарники
-
-На каждый коммит в `dev` workflow [release.yml](.github/workflows/release.yml) собирает одиночные исполняемые файлы и обновляет релиз `latest` в GitHub Releases:
-
-- `starry-linux-x86_64`
-- `starry-linux-aarch64`
-- `starry-windows-x86_64.exe`
-- `starry-macos-aarch64`
-- `starry-macos-x86_64`
-
-К каждому файлу прикладывается контрольная сумма `.sha256`.

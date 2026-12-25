@@ -53,4 +53,7 @@ pub enum StarryError {
 
     #[error("Ошибка SSH: {0}")]
     Ssh(String),
+
+    #[error("Ошибка бандла: {0}")]
+    Bundle(String),
 }

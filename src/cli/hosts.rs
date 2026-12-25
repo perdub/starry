@@ -3,8 +3,76 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use starry::{
-    HostConfig, SshConfig, StarryConfig, StarryError, bootstrap_user, generate_ed25519_keypair,
-    generate_host_name, load_tree, probe_host, remove_host, set_host,
+    FieldSpec, HostConfig, SshConfig, StarryConfig, StarryError, bootstrap_user,
+    generate_ed25519_keypair, generate_host_name, load_tree, probe_host, remove_host,
+    resolve_field, set_host,
+};
+
+use super::CliContext;
+
+/// Декларативная схема вопросов и описаний для `starry hosts add`.
+const SPEC_NAME: FieldSpec<'static> = FieldSpec {
+    flag: "name",
+    question: "What name do you want to use (Enter to auto-generate)?",
+    description: "имя хоста в конфигурации",
+    default: None,
+    required: false,
+};
+
+const SPEC_ADDRESS: FieldSpec<'static> = FieldSpec {
+    flag: "--address",
+    question: "What server address (IP or domain)?",
+    description: "IP-адрес или доменное имя сервера",
+    default: None,
+    required: true,
+};
+
+const SPEC_LOGIN: FieldSpec<'static> = FieldSpec {
+    flag: "--login",
+    question: "What SSH login?",
+    description: "имя пользователя SSH",
+    default: Some("root"),
+    required: true,
+};
+
+const SPEC_PORT: FieldSpec<'static> = FieldSpec {
+    flag: "--port",
+    question: "What SSH port?",
+    description: "порт SSH (1..=65535)",
+    default: Some("22"),
+    required: true,
+};
+
+const SPEC_AUTH_MODE: FieldSpec<'static> = FieldSpec {
+    flag: "--password | --key | --key-file",
+    question: "Auth method (password / key)?",
+    description: "способ аутентификации SSH",
+    default: Some("password"),
+    required: true,
+};
+
+const SPEC_PASSWORD: FieldSpec<'static> = FieldSpec {
+    flag: "--password",
+    question: "SSH password?",
+    description: "пароль SSH",
+    default: None,
+    required: true,
+};
+
+const SPEC_KEY_PATH: FieldSpec<'static> = FieldSpec {
+    flag: "--key-file",
+    question: "Path to SSH private key file?",
+    description: "путь к файлу приватного SSH-ключа",
+    default: None,
+    required: true,
+};
+
+const SPEC_BOOTSTRAP_USER: FieldSpec<'static> = FieldSpec {
+    flag: "--user",
+    question: "User to create with sudo and Ed25519 key (optional, Enter to skip)?",
+    description: "пользователь для автоматической настройки (--bootstrap)",
+    default: None,
+    required: false,
 };
 
 #[derive(Debug, Args)]
@@ -12,19 +80,16 @@ use starry::{
     about = "Управление хостами и параметрами SSH",
     after_help = "\
 Примеры:
-  starry hosts ls ./cfg
-  starry hosts ls ./cfg --no-stats
-  starry hosts add bocchi --address 198.51.100.10 --login root --password secret -c ./cfg
-  starry hosts add --address 198.51.100.10 --login root --password secret --bootstrap --user starry -c ./cfg
-  starry hosts rm bocchi ./cfg"
+  starry hosts ls
+  starry hosts ls --no-stats
+  starry hosts add
+  starry hosts add bocchi --non-interactive --address 198.51.100.10 --login root --password secret
+  starry hosts add --non-interactive --address 198.51.100.10 --login root --password secret --bootstrap --user starry
+  starry hosts rm bocchi"
 )]
 pub struct HostsArgs {
     #[command(subcommand)]
     pub action: Option<HostsAction>,
-
-    /// Путь к директории с конфигурацией (используется, если подкоманда не указана)
-    #[arg(default_value = ".")]
-    pub path: PathBuf,
 
     /// Не опрашивать хосты по SSH (только данные из конфигурации)
     #[arg(long)]
@@ -36,16 +101,12 @@ pub enum HostsAction {
     /// Вывести список хостов с ресурсами по SSH (диск, RAM, CPU)
     #[command(visible_alias = "list")]
     Ls {
-        /// Путь к директории с конфигурацией (по умолчанию текущая)
-        #[arg(default_value = ".")]
-        path: PathBuf,
-
         /// Не опрашивать хосты по SSH (только данные из конфигурации)
         #[arg(long)]
         no_stats: bool,
     },
 
-    /// Добавить или обновить хост (поддерживает автогенерацию имени и --bootstrap)
+    /// Добавить или обновить хост (интерактивно или через флаги с --non-interactive)
     Add(HostAddArgs),
 
     /// Удалить хост из конфигурации
@@ -53,29 +114,25 @@ pub enum HostsAction {
     Rm {
         /// Имя хоста
         name: String,
-
-        /// Путь к директории с конфигурацией (по умолчанию текущая)
-        #[arg(default_value = ".")]
-        path: PathBuf,
     },
 }
 
 #[derive(Debug, Args)]
 pub struct HostAddArgs {
-    /// Имя хоста (если не указано, генерируется из адреса)
+    /// Имя хоста (если не указано, спрашивается или генерируется из адреса)
     pub name: Option<String>,
 
     /// IP-адрес или доменное имя
     #[arg(long)]
-    pub address: String,
+    pub address: Option<String>,
 
     /// Имя пользователя SSH для первичного входа (или сохранения без --bootstrap)
     #[arg(long)]
-    pub login: String,
+    pub login: Option<String>,
 
     /// Порт SSH (по умолчанию 22)
-    #[arg(long, default_value_t = 22)]
-    pub port: u16,
+    #[arg(long)]
+    pub port: Option<u16>,
 
     /// Пароль SSH
     #[arg(long, conflicts_with_all = ["key", "key_file"])]
@@ -94,21 +151,19 @@ pub struct HostAddArgs {
     pub bootstrap: bool,
 
     /// Имя создаваемого пользователя при --bootstrap
-    #[arg(long, default_value = "starry")]
-    pub user: String,
-
-    /// Путь к директории с конфигурацией
-    #[arg(short = 'c', long = "config", default_value = ".")]
-    pub config: PathBuf,
+    #[arg(long)]
+    pub user: Option<String>,
 }
 
-pub fn run(args: HostsArgs) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(args: HostsArgs, ctx: &CliContext) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = &ctx.config_dir;
+
     match args.action {
-        None => list_hosts(&args.path, args.no_stats),
-        Some(HostsAction::Ls { path, no_stats }) => list_hosts(&path, no_stats),
-        Some(HostsAction::Add(add_args)) => add_host(add_args),
-        Some(HostsAction::Rm { name, path }) => {
-            remove_host(&path, &name)?;
+        None => list_hosts(dir, args.no_stats),
+        Some(HostsAction::Ls { no_stats }) => list_hosts(dir, no_stats),
+        Some(HostsAction::Add(add_args)) => add_host(add_args, dir, ctx.non_interactive),
+        Some(HostsAction::Rm { name }) => {
+            remove_host(dir, &name)?;
             println!("OK: хост `{name}` удалён");
             Ok(())
         }
@@ -143,44 +198,103 @@ fn list_hosts(path: &Path, no_stats: bool) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 
-fn add_host(args: HostAddArgs) -> Result<(), Box<dyn std::error::Error>> {
-    let tree = load_tree(&args.config)?;
+fn add_host(
+    args: HostAddArgs,
+    config_dir: &Path,
+    non_interactive: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tree = load_tree(config_dir)?;
     let existing = StarryConfig::from_value(&tree)?.hosts;
-    let host_name = args
-        .name
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| generate_host_name(&args.address, &existing));
 
-    let key = match (args.key, args.key_file) {
-        (Some(k), None) => Some(k),
-        (None, Some(kf)) => {
-            Some(fs::read_to_string(&kf).map_err(|source| StarryError::Io { path: kf, source })?)
+    let address = resolve_field(&SPEC_ADDRESS, args.address, non_interactive)?
+        .ok_or_else(|| StarryError::Validation("не указан `--address`".to_string()))?;
+
+    let raw_name = resolve_field(&SPEC_NAME, args.name, non_interactive)?;
+    let host_name = raw_name.unwrap_or_else(|| generate_host_name(&address, &existing));
+
+    let login = resolve_field(&SPEC_LOGIN, args.login, non_interactive)?
+        .ok_or_else(|| StarryError::Validation("не указан `--login`".to_string()))?;
+
+    let port_str = resolve_field(
+        &SPEC_PORT,
+        args.port.map(|p| p.to_string()),
+        non_interactive,
+    )?
+    .unwrap_or_else(|| "22".to_string());
+    let port: u16 = port_str
+        .parse()
+        .map_err(|_| StarryError::Validation(format!("некорректный порт `{port_str}`")))?;
+
+    let (password, key) = match (args.password, args.key, args.key_file) {
+        (Some(p), None, None) => (Some(p), None),
+        (None, Some(k), None) => (None, Some(k)),
+        (None, None, Some(kf)) => {
+            let content =
+                fs::read_to_string(&kf).map_err(|source| StarryError::Io { path: kf, source })?;
+            (None, Some(content))
         }
-        _ => None,
+        (None, None, None) => {
+            if non_interactive {
+                return Err(Box::new(StarryError::Validation(
+                    "в режиме --non-interactive нужно указать `--password`, `--key` или `--key-file`"
+                        .to_string(),
+                )));
+            }
+            let mode = resolve_field(&SPEC_AUTH_MODE, None, false)?
+                .unwrap_or_else(|| "password".to_string())
+                .to_ascii_lowercase();
+            if mode.starts_with('k') {
+                let kf = resolve_field(&SPEC_KEY_PATH, None, false)?
+                    .ok_or_else(|| StarryError::Validation("не указан путь к ключу".to_string()))?;
+                let kf_path = PathBuf::from(kf);
+                let content = fs::read_to_string(&kf_path).map_err(|source| StarryError::Io {
+                    path: kf_path,
+                    source,
+                })?;
+                (None, Some(content))
+            } else {
+                let p = resolve_field(&SPEC_PASSWORD, None, false)?
+                    .ok_or_else(|| StarryError::Validation("не указан пароль".to_string()))?;
+                (Some(p), None)
+            }
+        }
+        _ => {
+            return Err(Box::new(StarryError::Validation(
+                "укажите только один способ входа: --password, --key или --key-file".to_string(),
+            )));
+        }
     };
 
     let initial_host = HostConfig {
-        address: args.address,
+        address,
         ssh: SshConfig {
-            login: args.login,
-            port: args.port,
-            password: args.password,
+            login,
+            port,
+            password,
             key,
         },
     };
     initial_host.validate(&host_name)?;
 
-    let final_host = if args.bootstrap {
+    let bootstrap_user_name = if args.bootstrap {
+        Some(args.user.unwrap_or_else(|| "starry".to_string()))
+    } else if non_interactive {
+        None
+    } else {
+        resolve_field(&SPEC_BOOTSTRAP_USER, args.user, false)?
+    };
+
+    let final_host = if let Some(target_user) = bootstrap_user_name {
         let (priv_key, pub_key) = generate_ed25519_keypair(&format!("starry@{host_name}"))?;
         eprintln!(
-            "Настраиваю пользователя `{}` с sudo и SSH-ключом на {}...",
-            args.user, initial_host.address
+            "Настраиваю пользователя `{target_user}` с sudo и SSH-ключом на {}...",
+            initial_host.address
         );
-        bootstrap_user(&initial_host, &args.user, &pub_key)?;
+        bootstrap_user(&initial_host, &target_user, &pub_key)?;
         HostConfig {
             address: initial_host.address,
             ssh: SshConfig {
-                login: args.user,
+                login: target_user,
                 port: initial_host.ssh.port,
                 password: None,
                 key: Some(priv_key),
@@ -190,7 +304,7 @@ fn add_host(args: HostAddArgs) -> Result<(), Box<dyn std::error::Error>> {
         initial_host
     };
 
-    set_host(&args.config, &host_name, &final_host)?;
+    set_host(config_dir, &host_name, &final_host)?;
     println!(
         "OK: хост `{host_name}` сохранён ({}@{}:{}, auth: {})",
         final_host.ssh.login,
