@@ -50,4 +50,7 @@ pub enum StarryError {
 
     #[error("Ошибка валидации: {0}")]
     Validation(String),
+
+    #[error("Ошибка SSH: {0}")]
+    Ssh(String),
 }

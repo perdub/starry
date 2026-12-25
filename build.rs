@@ -40,11 +40,20 @@ fn main() {
     };
 
     let target = env::var("TARGET").unwrap_or_else(|_| "unknown".to_string());
+
+    // Версия считается прямо при сборке: major.minor из Cargo.toml + количество коммитов в git.
+    let base_version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".to_string());
     let version = env::var("STARRY_VERSION")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| env::var("CARGO_PKG_VERSION").ok())
-        .unwrap_or_else(|| "0.0.0".to_string());
+        .or_else(|| {
+            let count = run_git(&["rev-list", "--count", "HEAD"])?;
+            let mut parts = base_version.split('.');
+            let major = parts.next().unwrap_or("0");
+            let minor = parts.next().unwrap_or("1");
+            Some(format!("{major}.{minor}.{count}"))
+        })
+        .unwrap_or(base_version);
 
     println!("cargo:rustc-env=STARRY_BUILD_VERSION={version}");
     println!("cargo:rustc-env=STARRY_GIT_COMMIT={commit_display}");

@@ -32,7 +32,7 @@ fn cli_end_to_end_config_and_hosts_flow() {
     fs::write(dir.path().join("starry"), "version: \"1.0\"\n").unwrap();
     let p = dir.path().to_str().unwrap();
 
-    // hosts add
+    // hosts add с явным именем
     let out = bin()
         .args([
             "hosts",
@@ -46,6 +46,7 @@ fn cli_end_to_end_config_and_hosts_flow() {
             "2222",
             "--password",
             "secret",
+            "-c",
             p,
         ])
         .output()
@@ -57,11 +58,38 @@ fn cli_end_to_end_config_and_hosts_flow() {
     );
     assert!(String::from_utf8_lossy(&out.stderr).contains("starry version "));
 
-    // hosts ls (и без подкоманды)
-    let out = bin().args(["hosts", "ls", p]).output().unwrap();
+    // hosts add с автогенерацией имени
+    let out = bin()
+        .args([
+            "hosts",
+            "add",
+            "--address",
+            "198.51.100.11",
+            "--login",
+            "admin",
+            "--password",
+            "pass2",
+            "-c",
+            p,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("node-198-51-100-11"));
+
+    // hosts ls --no-stats
+    let out = bin()
+        .args(["hosts", "ls", p, "--no-stats"])
+        .output()
+        .unwrap();
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("bocchi: root@198.51.100.10:2222 (auth: password)"));
+    assert!(stdout.contains("node-198-51-100-11: admin@198.51.100.11:22 (auth: password)"));
     assert!(!stdout.contains("secret"));
 
     // config set / get / validate
@@ -80,13 +108,18 @@ fn cli_end_to_end_config_and_hosts_flow() {
 
     let out = bin().args(["config", "validate", p]).output().unwrap();
     assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("хостов: 1"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("хостов: 2"));
 
     // hosts rm
     let out = bin().args(["hosts", "rm", "bocchi", p]).output().unwrap();
     assert!(out.status.success());
+    let out = bin()
+        .args(["hosts", "rm", "node-198-51-100-11", p])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
 
-    let out = bin().args(["hosts", p]).output().unwrap();
+    let out = bin().args(["hosts", p, "--no-stats"]).output().unwrap();
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("Хосты не заданы."));
 }

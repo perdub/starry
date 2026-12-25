@@ -43,8 +43,9 @@ starry config set <key> <value> [path] [--raw]   # записать значен
 starry config rm <key> [path]                    # удалить ключ или смонтированный файл
 
 # Работа с хостами
-starry hosts [ls] [path]                         # список хостов (без раскрытия секретов)
-starry hosts add <name> --address <addr> --login <user> [--port 22] (--password <p> | --key <k> | --key-file <f>) [path]
+starry hosts ls [path] [--no-stats]              # список хостов с CPU/RAM/диском по SSH
+starry hosts add [name] --address <addr> --login <user> [--port 22] (--password <p> | --key <k> | --key-file <f>) [-c <dir>]
+starry hosts add --address <addr> --login root --password <p> --bootstrap [--user starry] [-c <dir>]
 starry hosts rm <name> [path]                    # удалить хост
 
 # Справка по любой группе или команде
