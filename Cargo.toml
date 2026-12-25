@@ -24,7 +24,14 @@ thiserror = "2.0.24"
 starry-core = { path = "crates/starry-core" }
 
 [profile.release]
-lto = true
+opt-level = 3
+lto = "fat"
 codegen-units = 1
-strip = true
-opt-level = "s"
+panic = "abort"
+strip = "symbols"
+overflow-checks = false
+incremental = false
+
+[profile.release-small]
+inherits = "release"
+opt-level = "z"
