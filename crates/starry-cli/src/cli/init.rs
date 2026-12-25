@@ -29,12 +29,17 @@ const DEFAULT_HOSTS_FILE: &str = "\
     after_help = "\
 Примеры:
   starry init
+  starry init ./my-cluster
   starry init --init-dir ./my-cluster
   starry init --init-dir ./my-cluster --force"
 )]
 pub struct InitArgs {
-    /// Целевая директория (по умолчанию текущая папка или значение -c/--config)
-    #[arg(long = "init-dir")]
+    /// Целевая директория (позиционный аргумент; альтернатива --init-dir)
+    #[arg(conflicts_with = "init_dir")]
+    pub path: Option<PathBuf>,
+
+    /// Целевая директория (флаг; альтернатива позиционному пути)
+    #[arg(long = "init-dir", conflicts_with = "path")]
     pub init_dir: Option<PathBuf>,
 
     /// Перезаписать существующие файлы `starry` и `hosts.yml`
@@ -43,7 +48,11 @@ pub struct InitArgs {
 }
 
 pub fn run(args: InitArgs, ctx: &CliContext) -> Result<(), Box<dyn std::error::Error>> {
-    let dir = args.init_dir.as_deref().unwrap_or(ctx.config_dir.as_path());
+    let dir = args
+        .init_dir
+        .as_deref()
+        .or(args.path.as_deref())
+        .unwrap_or(ctx.config_dir.as_path());
     fs::create_dir_all(dir).map_err(|source| StarryError::Io {
         path: dir.to_path_buf(),
         source,

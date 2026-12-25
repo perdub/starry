@@ -74,6 +74,18 @@ fn init_creates_starry_and_hosts_files_and_validates() {
             .unwrap()
             .contains("custom: true")
     );
+
+    // Позиционный путь тоже работает: `starry init <dir>`.
+    let target2 = dir.path().join("positional-cluster");
+    let p2 = target2.to_str().unwrap();
+    let out = bin().args(["init", p2]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(target2.join("starry").is_file());
+    assert!(target2.join("hosts.yml").is_file());
 }
 
 #[test]
