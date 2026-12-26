@@ -168,11 +168,60 @@ pub fn validate_unix_username(user: &str) -> Result<(), StarryError> {
     Ok(())
 }
 
+/// Опрашивает запущенный/установленный `starry-agent` на удалённом хосте по SSH (JSON over stdout).
+pub fn probe_host_agent(host: &HostConfig) -> Result<crate::agent::AgentStatus, StarryError> {
+    let output = run_ssh(
+        host,
+        "if command -v starry-agent >/dev/null 2>&1; then \
+           starry-agent status --format json; \
+         elif [ -x /usr/local/bin/starry-agent ]; then \
+           /usr/local/bin/starry-agent status --format json; \
+         else \
+           exit 127; \
+         fi",
+    )?;
+    serde_json::from_str(&output)
+        .map_err(|e| StarryError::Ssh(format!("некорректный JSON от starry-agent: {e}")))
+}
+
+/// Выбирает, какой пароль вернуть скрипту `SSH_ASKPASS` по тексту приглашения.
+pub fn select_askpass_response<'a>(
+    prompt: &str,
+    current_password: &'a str,
+    new_password: Option<&'a str>,
+) -> &'a str {
+    let lower = prompt.to_ascii_lowercase();
+    let asks_new = lower.contains("new") || lower.contains("retype") || lower.contains("confirm");
+    if asks_new && let Some(new_pw) = new_password {
+        return new_pw;
+    }
+    current_password
+}
+
+/// Проверяет, требует ли SSH-сервер обязательную смену пароля при первом входе.
+pub fn is_password_change_required(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    lower.contains("password has expired")
+        || lower.contains("required to change your password")
+        || lower.contains("change your password immediately")
+        || lower.contains("password change required")
+}
+
 /// Создаёт пользователя на удалённом сервере, выдаёт passwordless sudo и добавляет публичный ключ.
 pub fn bootstrap_user(
     admin_host: &HostConfig,
     target_user: &str,
     public_key: &str,
+) -> Result<(), StarryError> {
+    bootstrap_user_with_password_change(admin_host, target_user, public_key, None)
+}
+
+/// То же, что [`bootstrap_user`], но поддерживает обязательную смену пароля при первом входе по SSH.
+pub fn bootstrap_user_with_password_change(
+    admin_host: &HostConfig,
+    target_user: &str,
+    public_key: &str,
+    new_password: Option<&str>,
 ) -> Result<(), StarryError> {
     validate_unix_username(target_user)?;
     let pub_key_escaped = public_key.trim().replace('\'', "'\\''");
@@ -203,12 +252,21 @@ pub fn bootstrap_user(
          {sudo}chown -R '{target_user}:{target_user}' \"$home_dir/.ssh\""
     );
 
-    run_ssh(admin_host, &script)?;
+    run_ssh_with_password_change(admin_host, &script, new_password)?;
     Ok(())
 }
 
 /// Выполняет команду на удалённом хосте через системный `ssh`.
 pub fn run_ssh(host: &HostConfig, remote_cmd: &str) -> Result<String, StarryError> {
+    run_ssh_with_password_change(host, remote_cmd, None)
+}
+
+/// Выполняет команду на удалённом хосте, поддерживая обязательную смену пароля при первом входе.
+pub fn run_ssh_with_password_change(
+    host: &HostConfig,
+    remote_cmd: &str,
+    new_password: Option<&str>,
+) -> Result<String, StarryError> {
     let tmp = TempDirGuard::new("starry-ssh")?;
     let mut cmd = Command::new("ssh");
     cmd.args([
@@ -217,7 +275,7 @@ pub fn run_ssh(host: &HostConfig, remote_cmd: &str) -> Result<String, StarryErro
         "-o",
         "ConnectTimeout=5",
         "-o",
-        "NumberOfPasswordPrompts=1",
+        "NumberOfPasswordPrompts=4",
         "-p",
         &host.ssh.port.to_string(),
     ]);
@@ -242,6 +300,9 @@ pub fn run_ssh(host: &HostConfig, remote_cmd: &str) -> Result<String, StarryErro
         cmd.env("SSH_ASKPASS_REQUIRE", "force");
         cmd.env("DISPLAY", ":0");
         cmd.env("STARRY_SSH_PASSWORD", password);
+        if let Some(new_pw) = new_password {
+            cmd.env("STARRY_SSH_NEW_PASSWORD", new_pw);
+        }
         cmd.stdin(Stdio::null());
     } else {
         return Err(StarryError::Validation(
@@ -259,6 +320,11 @@ pub fn run_ssh(host: &HostConfig, remote_cmd: &str) -> Result<String, StarryErro
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let msg = stderr.trim();
+        if new_password.is_none() && is_password_change_required(msg) {
+            return Err(StarryError::Ssh(format!(
+                "{target}: сервер требует сменить пароль при первом входе — укажите `--new-password <новый_пароль>`"
+            )));
+        }
         return Err(StarryError::Ssh(if msg.is_empty() {
             format!(
                 "команда ssh к {target} завершилась с кодом {}",
@@ -367,11 +433,20 @@ pub fn upload_bytes(
 #[cfg(unix)]
 fn write_askpass_script(dir: &Path) -> Result<PathBuf, StarryError> {
     let path = dir.join("askpass.sh");
-    fs::write(
-        &path,
-        "#!/bin/sh\nprintf '%s\\n' \"$STARRY_SSH_PASSWORD\"\n",
-    )
-    .map_err(|source| StarryError::Io {
+    let script = "\
+#!/bin/sh
+prompt=$(printf '%s' \"${1:-}\" | tr '[:upper:]' '[:lower:]')
+case \"$prompt\" in
+  *new*|*retype*|*confirm*)
+    if [ -n \"${STARRY_SSH_NEW_PASSWORD:-}\" ]; then
+      printf '%s\\n' \"$STARRY_SSH_NEW_PASSWORD\"
+      exit 0
+    fi
+    ;;
+esac
+printf '%s\\n' \"$STARRY_SSH_PASSWORD\"
+";
+    fs::write(&path, script).map_err(|source| StarryError::Io {
         path: path.clone(),
         source,
     })?;
@@ -382,11 +457,22 @@ fn write_askpass_script(dir: &Path) -> Result<PathBuf, StarryError> {
 #[cfg(not(unix))]
 fn write_askpass_script(dir: &Path) -> Result<PathBuf, StarryError> {
     let path = dir.join("askpass.cmd");
-    fs::write(&path, "@echo off\r\necho %STARRY_SSH_PASSWORD%\r\n").map_err(|source| {
-        StarryError::Io {
-            path: path.clone(),
-            source,
-        }
+    let script = "\
+@echo off
+setlocal enabledelayedexpansion
+set \"PROMPT=%~1\"
+if defined STARRY_SSH_NEW_PASSWORD (
+  echo(!PROMPT!| findstr /I \"new retype confirm\" >nul
+  if !errorlevel! equ 0 (
+    echo %STARRY_SSH_NEW_PASSWORD%
+    exit /b 0
+  )
+)
+echo %STARRY_SSH_PASSWORD%
+";
+    fs::write(&path, script).map_err(|source| StarryError::Io {
+        path: path.clone(),
+        source,
     })?;
     Ok(path)
 }

@@ -3,9 +3,10 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use starry_core::{
-    FieldSpec, HostConfig, SshConfig, StarryConfig, StarryError, bootstrap_user,
-    generate_ed25519_keypair, generate_host_name, load_tree, probe_host, remove_host,
-    resolve_field, set_host,
+    FieldSpec, HostConfig, SshConfig, StarryConfig, StarryError,
+    bootstrap_user_with_password_change, format_interfaces_summary, generate_ed25519_keypair,
+    generate_host_name, load_tree, probe_host, probe_host_agent, remove_host, resolve_field,
+    set_host,
 };
 
 use super::CliContext;
@@ -146,6 +147,10 @@ pub struct HostAddArgs {
     #[arg(long, conflicts_with_all = ["password", "key"])]
     pub key_file: Option<PathBuf>,
 
+    /// Новый пароль, если сервер требует обязательную смену при первом SSH-входе
+    #[arg(long)]
+    pub new_password: Option<String>,
+
     /// По SSH создать пользователя, выдать sudo без пароля, сгенерировать Ed25519-ключ и сохранить его в конфиг
     #[arg(long)]
     pub bootstrap: bool,
@@ -188,6 +193,13 @@ fn list_hosts(path: &Path, no_stats: bool) -> Result<(), Box<dyn std::error::Err
         );
         if no_stats {
             println!("{base}");
+        } else if let Ok(agent) = probe_host_agent(host) {
+            let mem = match (agent.mem_used_mib, agent.mem_total_mib) {
+                (Some(u), Some(t)) => format!("{u}/{t}MiB"),
+                _ => "?".to_string(),
+            };
+            let ifaces = format_interfaces_summary(&agent.interfaces);
+            println!("{base} | agent cpu={} mem={mem} {ifaces}", agent.cpus);
         } else {
             match probe_host(host) {
                 Ok(stats) => println!("{base} | {stats}"),
@@ -290,7 +302,12 @@ fn add_host(
             "Настраиваю пользователя `{target_user}` с sudo и SSH-ключом на {}...",
             initial_host.address
         );
-        bootstrap_user(&initial_host, &target_user, &pub_key)?;
+        bootstrap_user_with_password_change(
+            &initial_host,
+            &target_user,
+            &pub_key,
+            args.new_password.as_deref(),
+        )?;
         HostConfig {
             address: initial_host.address,
             ssh: SshConfig {

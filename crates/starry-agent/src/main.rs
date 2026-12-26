@@ -74,9 +74,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             } else {
                                 iface.addrs.join(", ")
                             };
+                            let mac = iface.mac.as_deref().unwrap_or("-");
+                            let mtu = iface
+                                .mtu
+                                .map(|m| m.to_string())
+                                .unwrap_or_else(|| "?".to_string());
                             println!(
-                                "  {}: addrs=[{addrs}] rx={}B tx={}B",
-                                iface.name, iface.rx_bytes, iface.tx_bytes
+                                "  {} [{}|{}] mac={mac} mtu={mtu} addrs=[{addrs}] rx={}B tx={}B",
+                                iface.name, iface.kind, iface.state, iface.rx_bytes, iface.tx_bytes
                             );
                         }
                     }

@@ -67,3 +67,34 @@ fn generates_ed25519_keypair_via_ssh_keygen() {
     assert!(pub_key.starts_with("ssh-ed25519 "));
     assert!(pub_key.ends_with("starry@test"));
 }
+
+#[test]
+fn askpass_selects_new_password_on_first_login_prompts() {
+    use starry_core::{is_password_change_required, select_askpass_response};
+
+    assert_eq!(
+        select_askpass_response("root@1.2.3.4's password:", "old", Some("new")),
+        "old"
+    );
+    assert_eq!(
+        select_askpass_response("Current password:", "old", Some("new")),
+        "old"
+    );
+    assert_eq!(
+        select_askpass_response("New password:", "old", Some("new")),
+        "new"
+    );
+    assert_eq!(
+        select_askpass_response("Retype new password:", "old", Some("new")),
+        "new"
+    );
+    assert_eq!(select_askpass_response("New password:", "old", None), "old");
+
+    assert!(is_password_change_required(
+        "You are required to change your password immediately (administrator enforced)."
+    ));
+    assert!(is_password_change_required("Your password has expired."));
+    assert!(!is_password_change_required(
+        "Permission denied, please try again."
+    ));
+}
