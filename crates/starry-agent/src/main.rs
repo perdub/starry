@@ -3,11 +3,28 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 use starry_core::{collect_status, run_monitor_loop};
 
+#[cfg(windows)]
+fn enable_utf8_console() {
+    const CP_UTF8: u32 = 65001;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleOutputCP(code_page_id: u32) -> i32;
+        fn SetConsoleCP(code_page_id: u32) -> i32;
+    }
+    unsafe {
+        let _ = SetConsoleOutputCP(CP_UTF8);
+        let _ = SetConsoleCP(CP_UTF8);
+    }
+}
+
+#[cfg(not(windows))]
+fn enable_utf8_console() {}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "starry-agent",
     version,
-    about = "Демон Starry для мониторинга сервера и управления сетью"
+    about = "Starry daemon for host resource and network interface monitoring"
 )]
 struct AgentCli {
     #[command(subcommand)]
@@ -16,16 +33,16 @@ struct AgentCli {
 
 #[derive(Debug, Subcommand)]
 enum AgentCommand {
-    /// Показать текущее состояние сервера и сетевых интерфейсов
+    /// Show current host status and discovered network interfaces
     Status {
-        /// Формат вывода
+        /// Output format
         #[arg(short, long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
 
-    /// Запустить цикл мониторинга (выводит JSON-снимки раз в N секунд)
+    /// Run monitoring loop (prints JSON snapshots every N seconds)
     Run {
-        /// Интервал опроса в секундах
+        /// Polling interval in seconds
         #[arg(long, default_value_t = 15)]
         interval: u64,
     },
@@ -38,10 +55,12 @@ enum OutputFormat {
 }
 
 fn main() -> ExitCode {
+    enable_utf8_console();
+
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("Ошибка: {err}");
+            eprintln!("Error: {err}");
             ExitCode::FAILURE
         }
     }
@@ -66,7 +85,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         status.hostname, status.os, status.arch, status.cpus
                     );
                     if status.interfaces.is_empty() {
-                        println!("  (сетевые интерфейсы недоступны)");
+                        println!("  (no network interfaces found)");
                     } else {
                         for iface in &status.interfaces {
                             let addrs = if iface.addrs.is_empty() {

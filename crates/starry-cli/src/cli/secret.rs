@@ -9,14 +9,14 @@ use super::CliContext;
 
 #[derive(Debug, Args)]
 #[command(
-    about = "Шифрование секретов AES-256-GCM (блок `enc:` + ссылки `!enc.<name>`)",
+    about = "Encrypt secrets with AES-256-GCM (`enc:` block + `!enc.<name>` references)",
     after_help = "\
-Примеры:
+Examples:
   starry secret keygen
   starry secret set bocchi_wg_key \"<secret>\"
   starry secret get bocchi_wg_key
   starry secret ls
-  # Затем в любом месте конфига можно ссылаться:
+  # Then reference it anywhere in config:
   #   private_key: \"!enc.bocchi_wg_key\""
 )]
 pub struct SecretArgs {
@@ -26,33 +26,33 @@ pub struct SecretArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum SecretAction {
-    /// Сгенерировать новый 32-байтовый STARRY_MASTER_KEY в base64
+    /// Generate a new 32-byte STARRY_MASTER_KEY in base64
     Keygen,
 
-    /// Зашифровать значение и сохранить в `enc.<name>`
+    /// Encrypt a value and store it under `enc.<name>`
     Set {
-        /// Имя ключа внутри блока `enc:`
+        /// Key name inside the `enc:` block
         name: String,
 
-        /// Открытое значение секрета
+        /// Plaintext secret value
         value: String,
 
-        /// Мастер-ключ в base64 (по умолчанию из env STARRY_MASTER_KEY)
+        /// Master key in base64 (defaults to STARRY_MASTER_KEY env var)
         #[arg(long)]
         master_key: Option<String>,
     },
 
-    /// Расшифровать и вывести секрет из `enc.<name>`
+    /// Decrypt and print the secret stored at `enc.<name>`
     Get {
-        /// Имя ключа внутри блока `enc:`
+        /// Key name inside the `enc:` block
         name: String,
 
-        /// Мастер-ключ в base64 (по умолчанию из env STARRY_MASTER_KEY)
+        /// Master key in base64 (defaults to STARRY_MASTER_KEY env var)
         #[arg(long)]
         master_key: Option<String>,
     },
 
-    /// Вывести список ключей в блоке `enc:` (без значений)
+    /// List all secret names inside the `enc:` block (without values)
     #[command(visible_alias = "list")]
     Ls,
 }
@@ -70,14 +70,14 @@ pub fn run(args: SecretArgs, ctx: &CliContext) -> Result<(), Box<dyn std::error:
         } => {
             if name.trim().is_empty() || name.contains('.') {
                 return Err(Box::new(StarryError::Validation(format!(
-                    "некорректное имя секрета `{name}` (не должно быть пустым или содержать точку)"
+                    "invalid secret name `{name}` (must be non-empty and contain no dots)"
                 ))));
             }
             let key = resolve_master_key(master_key.as_deref())?;
             let path = format!("enc.{name}");
             let envelope = encrypt_secret(&key, &path, &value)?;
             set_value(&ctx.config_dir, &path, Value::String(envelope))?;
-            println!("OK: секрет `{path}` зашифрован (ссылка: `!{path}`)");
+            println!("OK: encrypted `{path}` (reference: `!{path}`)");
             Ok(())
         }
         SecretAction::Get { name, master_key } => {
@@ -97,7 +97,7 @@ pub fn run(args: SecretArgs, ctx: &CliContext) -> Result<(), Box<dyn std::error:
             let tree = load_tree_raw(&ctx.config_dir)?;
             let cfg = StarryConfig::from_value(&tree)?;
             if cfg.enc.is_empty() {
-                println!("Секреты в блоке `enc:` не заданы.");
+                println!("No secrets in `enc:`.");
             } else {
                 for name in cfg.enc.keys() {
                     println!("{name} -> !enc.{name}");

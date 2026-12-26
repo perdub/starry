@@ -14,6 +14,8 @@ fn help_works_for_root_and_groups() {
         &["config", "--help"][..],
         &["hosts", "--help"][..],
         &["agent", "--help"][..],
+        &["secret", "--help"][..],
+        &["mesh", "--help"][..],
         &["help", "config", "export"][..],
         &["help", "hosts", "add"][..],
     ] {
@@ -21,10 +23,28 @@ fn help_works_for_root_and_groups() {
         assert!(out.status.success(), "failed for args {args:?}");
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
-            stdout.contains("Usage:") || stdout.contains("Примеры:"),
+            stdout.contains("Usage:") || stdout.contains("Examples:"),
             "unexpected help output for {args:?}: {stdout}"
         );
     }
+}
+
+#[test]
+fn init_help_does_not_create_help_directory() {
+    let dir = tempdir().unwrap();
+    let out = bin()
+        .current_dir(dir.path())
+        .args(["init", "help"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Usage:"), "expected help output: {stdout}");
+    assert!(!dir.path().join("help").exists());
 }
 
 #[test]
@@ -42,7 +62,7 @@ fn init_creates_starry_and_hosts_files_and_validates() {
     assert!(target.join("starry").is_file());
     assert!(target.join("hosts.yml").is_file());
 
-    // Повторный запуск без --force не затирает существующий файл.
+    // Re-running without --force must not overwrite existing files.
     fs::write(target.join("starry"), "version: \"1.0\"\ncustom: true\n").unwrap();
     let out = bin().args(["init", "--init-dir", p]).output().unwrap();
     assert!(out.status.success());
@@ -52,7 +72,7 @@ fn init_creates_starry_and_hosts_files_and_validates() {
             .contains("custom: true")
     );
 
-    // config validate проходит сразу.
+    // config validate succeeds right away.
     let out = bin()
         .args(["-c", p, "config", "validate"])
         .output()
@@ -63,7 +83,7 @@ fn init_creates_starry_and_hosts_files_and_validates() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // С --force файл перезаписывается шаблоном.
+    // --force overwrites with default template.
     let out = bin()
         .args(["init", "--init-dir", p, "--force"])
         .output()
@@ -75,7 +95,7 @@ fn init_creates_starry_and_hosts_files_and_validates() {
             .contains("custom: true")
     );
 
-    // Позиционный путь тоже работает: `starry init <dir>`.
+    // Positional path works too: `starry init <dir>`.
     let target2 = dir.path().join("positional-cluster");
     let p2 = target2.to_str().unwrap();
     let out = bin().args(["init", p2]).output().unwrap();
@@ -94,7 +114,7 @@ fn cli_end_to_end_config_hosts_bundle_and_agent_flow() {
     fs::write(dir.path().join("starry"), "version: \"1.0\"\n").unwrap();
     let p = dir.path().to_str().unwrap();
 
-    // hosts add с явным именем и --non-interactive
+    // hosts add with explicit name and --non-interactive
     let out = bin()
         .args([
             "-c",
@@ -121,7 +141,7 @@ fn cli_end_to_end_config_hosts_bundle_and_agent_flow() {
     );
     assert!(String::from_utf8_lossy(&out.stderr).contains("starry version "));
 
-    // hosts add с автогенерацией имени и --non-interactive (проверяем и алиас --notinteractive)
+    // hosts add with auto-generated name (also check --notinteractive alias)
     let out = bin()
         .args([
             "-c",
@@ -145,7 +165,7 @@ fn cli_end_to_end_config_hosts_bundle_and_agent_flow() {
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("node-198-51-100-11"));
 
-    // hosts add в --non-interactive без --address должен упасть с понятной ошибкой
+    // hosts add in --non-interactive without --address fails clearly
     let out = bin()
         .args(["-c", p, "--non-interactive", "hosts", "add"])
         .output()
@@ -183,9 +203,9 @@ fn cli_end_to_end_config_hosts_bundle_and_agent_flow() {
         .output()
         .unwrap();
     assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("хостов: 2"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("hosts: 2"));
 
-    // config export / import в новую папку
+    // config export / import into a new directory
     let out = bin().args(["-c", p, "config", "export"]).output().unwrap();
     assert!(out.status.success());
     let bundle = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -208,7 +228,7 @@ fn cli_end_to_end_config_hosts_bundle_and_agent_flow() {
         .output()
         .unwrap();
     assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("хостов: 2"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("hosts: 2"));
 
     // agent status --format json
     let out = bin()
@@ -237,5 +257,5 @@ fn cli_end_to_end_config_hosts_bundle_and_agent_flow() {
         .output()
         .unwrap();
     assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("Хосты не заданы."));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("No hosts configured."));
 }

@@ -12,9 +12,9 @@ use crate::embedded::{EMBEDDED_AGENT, has_embedded_agent};
 
 #[derive(Debug, Args)]
 #[command(
-    about = "Серверный демон starry-agent: статус, мониторинг и деплой по SSH",
+    about = "Server daemon starry-agent: info, deploy over SSH, status, and monitoring",
     after_help = "\
-Примеры:
+Examples:
   starry agent info
   starry agent status --format json
   starry agent deploy bocchi
@@ -28,41 +28,41 @@ pub struct AgentArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum AgentAction {
-    /// Показать, встроен ли бинарник starry-agent в этот CLI
+    /// Show whether the starry-agent binary is embedded in this CLI
     Info,
 
-    /// Скопировать встроенный starry-agent на сервер(ы) по SSH и запустить systemd-сервис
+    /// Upload embedded starry-agent over SSH and enable its systemd unit
     Deploy {
-        /// Имя хоста из конфигурации
+        /// Host name from configuration
         host: Option<String>,
 
-        /// Развернуть на все хосты из конфигурации
+        /// Deploy to all hosts in configuration
         #[arg(long)]
         all: bool,
 
-        /// Путь к внешнему бинарнику starry-agent (вместо встроенного)
+        /// Path to an external starry-agent binary (instead of embedded bytes)
         #[arg(long)]
         agent_bin: Option<PathBuf>,
 
-        /// Путь установки на удалённом сервере
+        /// Remote installation path
         #[arg(long, default_value = "/usr/local/bin/starry-agent")]
         remote_path: String,
 
-        /// Только скопировать бинарник, не создавать и не запускать systemd-юнит
+        /// Only copy the binary; do not install or start the systemd service
         #[arg(long)]
         no_service: bool,
     },
 
-    /// Показать текущее состояние локального сервера и сетевых интерфейсов
+    /// Show local host status and discovered network interfaces
     Status {
-        /// Формат вывода
+        /// Output format
         #[arg(short, long, value_enum, default_value_t = AgentFormat::Text)]
         format: AgentFormat,
     },
 
-    /// Запустить локальный цикл мониторинга (JSON-строки раз в N секунд)
+    /// Run local monitoring loop (prints JSON snapshots every N seconds)
     Run {
-        /// Интервал опроса в секундах
+        /// Polling interval in seconds
         #[arg(long, default_value_t = 15)]
         interval: u64,
     },
@@ -112,7 +112,7 @@ pub fn run(args: AgentArgs, ctx: &CliContext) -> Result<(), Box<dyn std::error::
                         status.hostname, status.os, status.arch, status.cpus
                     );
                     if status.interfaces.is_empty() {
-                        println!("  (сетевые интерфейсы недоступны)");
+                        println!("  (no network interfaces found)");
                     } else {
                         for iface in &status.interfaces {
                             let addrs = if iface.addrs.is_empty() {
@@ -155,7 +155,7 @@ fn deploy_agent(
         EMBEDDED_AGENT
     } else {
         return Err(Box::new(StarryError::Validation(
-            "в этот бинарник не встроен starry-agent; соберите релиз с STARRY_EMBEDDED_AGENT_PATH или передайте --agent-bin <path>".to_string(),
+            "no embedded starry-agent binary; build with STARRY_EMBEDDED_AGENT_PATH or pass --agent-bin <path>".to_string(),
         )));
     };
 
@@ -171,13 +171,13 @@ fn deploy_agent(
         vec![(k.as_str(), v)]
     } else {
         return Err(Box::new(StarryError::Validation(
-            "укажите имя хоста или флаг --all".to_string(),
+            "specify a host name or --all".to_string(),
         )));
     };
 
     for (name, host) in targets {
         eprintln!(
-            "Деплою starry-agent ({} bytes) на `{name}` ({}) -> {remote_path}...",
+            "Deploying starry-agent ({} bytes) to `{name}` ({}) -> {remote_path}...",
             bytes.len(),
             host.address
         );
@@ -205,7 +205,7 @@ fn deploy_agent(
             );
             run_ssh(host, &enable_cmd)?;
         }
-        println!("OK: starry-agent установлен на `{name}`");
+        println!("OK: starry-agent installed on `{name}`");
     }
 
     Ok(())

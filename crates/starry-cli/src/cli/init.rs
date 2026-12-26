@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
+use clap::{Args, CommandFactory};
 use starry_core::StarryError;
 
 use super::CliContext;
@@ -11,7 +11,7 @@ version: \"1.0\"
 ";
 
 const DEFAULT_HOSTS_FILE: &str = "\
-# Добавьте хосты вручную или через:
+# Add hosts manually or via:
 #   starry hosts add
 #
 # hosts:
@@ -25,29 +25,39 @@ const DEFAULT_HOSTS_FILE: &str = "\
 
 #[derive(Debug, Args)]
 #[command(
-    about = "Инициализировать директорию конфигурации Starry (starry + hosts.yml)",
+    about = "Initialize a Starry configuration directory (creates `starry` and `hosts.yml`)",
     after_help = "\
-Примеры:
+Examples:
   starry init
   starry init ./my-cluster
   starry init --init-dir ./my-cluster
   starry init --init-dir ./my-cluster --force"
 )]
 pub struct InitArgs {
-    /// Целевая директория (позиционный аргумент; альтернатива --init-dir)
+    /// Target directory (positional argument; alternative to --init-dir)
     #[arg(conflicts_with = "init_dir")]
     pub path: Option<PathBuf>,
 
-    /// Целевая директория (флаг; альтернатива позиционному пути)
+    /// Target directory (flag; alternative to positional path)
     #[arg(long = "init-dir", conflicts_with = "path")]
     pub init_dir: Option<PathBuf>,
 
-    /// Перезаписать существующие файлы `starry` и `hosts.yml`
+    /// Overwrite existing `starry` and `hosts.yml` files
     #[arg(long)]
     pub force: bool,
 }
 
 pub fn run(args: InitArgs, ctx: &CliContext) -> Result<(), Box<dyn std::error::Error>> {
+    // Treat `starry init help` as a request for help instead of creating a `help/` directory.
+    if args.init_dir.is_none() && args.path.as_deref().is_some_and(|p| p == Path::new("help")) {
+        let mut cmd = super::Cli::command();
+        if let Some(sub) = cmd.find_subcommand_mut("init") {
+            sub.print_help()?;
+            println!();
+        }
+        return Ok(());
+    }
+
     let dir = args
         .init_dir
         .as_deref()
@@ -67,16 +77,16 @@ pub fn run(args: InitArgs, ctx: &CliContext) -> Result<(), Box<dyn std::error::E
     if created_starry {
         println!("created {}", starry_path.display());
     } else {
-        println!("skipped {} (уже существует)", starry_path.display());
+        println!("skipped {} (already exists)", starry_path.display());
     }
 
     if created_hosts {
         println!("created {}", hosts_path.display());
     } else {
-        println!("skipped {} (уже существует)", hosts_path.display());
+        println!("skipped {} (already exists)", hosts_path.display());
     }
 
-    println!("OK: директория {} готова", dir.display());
+    println!("OK: initialized {}", dir.display());
     Ok(())
 }
 

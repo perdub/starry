@@ -13,9 +13,9 @@ use super::{CliContext, OutputFormat, print_value};
 
 #[derive(Debug, Args)]
 #[command(
-    about = "Работа с YAML-деревом конфигурации",
+    about = "Manage the YAML configuration tree",
     after_help = "\
-Примеры:
+Examples:
   starry config show
   starry config show --format json
   starry config get hosts.bocchi.address
@@ -33,60 +33,60 @@ pub struct ConfigArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ConfigAction {
-    /// Собрать и вывести итоговое YAML-дерево из папки
+    /// Assemble and print the merged YAML tree from the config directory
     #[command(visible_alias = "dump")]
     Show {
-        /// Формат вывода
+        /// Output format
         #[arg(short, long, value_enum, default_value_t = OutputFormat::Yaml)]
         format: OutputFormat,
     },
 
-    /// Проверить структуру, синтаксис YAML и схему хостов в папке
+    /// Validate YAML syntax, references, and host schema
     Validate,
 
-    /// Получить значение или поддерево по ключу (например `hosts` или `hosts.bocchi.address`)
+    /// Read a value or subtree by dotted key (e.g. `hosts` or `hosts.bocchi.address`)
     Get {
-        /// Ключ, разделённый точками
+        /// Dotted key path
         key: String,
 
-        /// Формат вывода
+        /// Output format
         #[arg(short, long, value_enum, default_value_t = OutputFormat::Yaml)]
         format: OutputFormat,
     },
 
-    /// Записать значение по ключу в конфигурацию
+    /// Write a value at the given dotted key
     Set {
-        /// Ключ, разделённый точками (например `cluster.name` или `hosts.bocchi.ssh.port`)
+        /// Dotted key path (e.g. `cluster.name` or `hosts.bocchi.ssh.port`)
         key: String,
 
-        /// Значение (по умолчанию разбирается как YAML; с `--raw` пишется как строка)
+        /// Value (parsed as YAML by default; pass `--raw` to store as plain string)
         value: String,
 
-        /// Записать значение строго как строку, не парсить как YAML
+        /// Store value strictly as a string without YAML parsing
         #[arg(long)]
         raw: bool,
     },
 
-    /// Удалить ключ (или отдельный смонтированный файл) из конфигурации
+    /// Delete a key (or mounted file) from the configuration
     #[command(visible_alias = "delete")]
     Rm {
-        /// Ключ, разделённый точками
+        /// Dotted key path
         key: String,
     },
 
-    /// Сжать всю папку конфигурации в gzip + base64
+    /// Compress the entire config directory into gzip + base64
     Export {
-        /// Путь к файлу для сохранения (если не указан — вывод в stdout)
+        /// Output file path (prints to stdout when omitted)
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
 
-    /// Разжать gzip + base64 бандл обратно в папку конфигурации
+    /// Extract a gzip + base64 bundle back into the config directory
     Import {
-        /// Base64-строка, путь к файлу с бандлом или `-` для чтения из stdin
+        /// Base64 string, bundle file path, or `-` to read from stdin
         input: String,
 
-        /// Разрешить перезапись существующих файлов
+        /// Allow overwriting existing files
         #[arg(long)]
         overwrite: bool,
     },
@@ -105,7 +105,7 @@ pub fn run(args: ConfigArgs, ctx: &CliContext) -> Result<(), Box<dyn std::error:
             let config = StarryConfig::from_value(&tree)?;
             let top_keys = tree.as_mapping().map(|m| m.len()).unwrap_or(0);
             println!(
-                "OK: конфигурация в {} корректна (ключей верхнего уровня: {top_keys}, хостов: {})",
+                "OK: config in {} is valid (top-level keys: {top_keys}, hosts: {})",
                 dir.display(),
                 config.hosts.len()
             );
@@ -123,11 +123,11 @@ pub fn run(args: ConfigArgs, ctx: &CliContext) -> Result<(), Box<dyn std::error:
                 serde_yaml_ng::from_str(&value).unwrap_or_else(|_| Value::String(value))
             };
             set_value(dir, &key, parsed)?;
-            println!("OK: ключ `{key}` записан");
+            println!("OK: set `{key}`");
         }
         ConfigAction::Rm { key } => {
             remove_value(dir, &key)?;
-            println!("OK: ключ `{key}` удалён");
+            println!("OK: removed `{key}`");
         }
         ConfigAction::Export { output } => {
             let encoded = export_bundle(dir)?;
@@ -137,7 +137,7 @@ pub fn run(args: ConfigArgs, ctx: &CliContext) -> Result<(), Box<dyn std::error:
                     source,
                 })?;
                 eprintln!(
-                    "OK: бандл записан в {} ({} байт)",
+                    "OK: bundle written to {} ({} bytes)",
                     out_path.display(),
                     encoded.len()
                 );
@@ -160,7 +160,7 @@ pub fn run(args: ConfigArgs, ctx: &CliContext) -> Result<(), Box<dyn std::error:
             };
 
             let count = import_bundle(dir, &encoded, overwrite)?;
-            println!("OK: импортировано файлов: {count} (в {})", dir.display());
+            println!("OK: imported {count} files into {}", dir.display());
         }
     }
 

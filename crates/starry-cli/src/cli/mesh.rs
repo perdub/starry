@@ -12,9 +12,9 @@ use super::CliContext;
 
 #[derive(Debug, Args)]
 #[command(
-    about = "WireGuard-меш (`starry0`): ключи, случайные порты, IPv6 ULA /48 и безопасный конфиг",
+    about = "WireGuard mesh (`starry0`): keys, random ports, IPv6 ULA /48, and safe config",
     after_help = "\
-Примеры:
+Examples:
   starry mesh init
   starry mesh init --public bocchi
   starry mesh ls
@@ -28,31 +28,31 @@ pub struct MeshArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum MeshAction {
-    /// Сгенерировать WG-ключи, случайный порт и /48 IPv6 ULA для хостов без секции `wg`
+    /// Generate WG keys, random listen port, and /48 IPv6 ULA for hosts without `wg`
     Init {
-        /// Имена публичных входных нод (через запятую или повторным флагом)
+        /// Names of public entry nodes (comma-separated or repeated flag)
         #[arg(long = "public", value_delimiter = ',')]
         public_nodes: Vec<String>,
 
-        /// Мастер-ключ для шифрования приватных ключей в `enc:` (иначе STARRY_MASTER_KEY)
+        /// Master key for encrypting private keys into `enc:` (defaults to STARRY_MASTER_KEY)
         #[arg(long)]
         master_key: Option<String>,
     },
 
-    /// Показать все ноды меша
+    /// List all configured mesh nodes
     #[command(visible_alias = "list")]
     Ls,
 
-    /// Показать безопасный конфиг `starry0` для указанной ноды (без 0.0.0.0/0 и ::/0)
+    /// Print the safe `starry0` WireGuard config for a node (no 0.0.0.0/0 or ::/0)
     Show {
-        /// Имя хоста
+        /// Host name
         host: String,
 
-        /// Показать реальный PrivateKey вместо `<masked>`
+        /// Print the real PrivateKey instead of `<masked>`
         #[arg(long)]
         raw: bool,
 
-        /// Мастер-ключ для расшифровки `ENC[...]` при `--raw`
+        /// Master key for decrypting `ENC[...]` when using `--raw`
         #[arg(long)]
         master_key: Option<String>,
     },
@@ -128,14 +128,14 @@ fn init_mesh(
     }
 
     if initialized == 0 {
-        println!("OK: все хосты уже настроены для меша.");
+        println!("OK: all hosts are already configured for the mesh.");
     } else if master_key.is_some() {
         println!(
-            "OK: инициализировано нод меша: {initialized} (приватные ключи зашифрованы в `enc:` со ссылками `!enc.*`)"
+            "OK: initialized {initialized} mesh nodes (private keys encrypted in `enc:` with `!enc.*` references)"
         );
     } else {
         println!(
-            "OK: инициализировано нод меша: {initialized} (подсказка: задайте STARRY_MASTER_KEY для шифрования ключей в `enc:`)"
+            "OK: initialized {initialized} mesh nodes (tip: set STARRY_MASTER_KEY to encrypt private keys into `enc:`)"
         );
     }
 
@@ -160,7 +160,7 @@ fn list_mesh(ctx: &CliContext) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if !found {
-        println!("Ноды меша не настроены (запустите `starry mesh init`).");
+        println!("No mesh nodes configured (run `starry mesh init`).");
     }
 
     Ok(())

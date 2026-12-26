@@ -25,9 +25,11 @@ pub const BUILD_VERSION: &str = concat!(
 #[command(
     name = "starry",
     version = BUILD_VERSION,
-    about = "Starry — CLI и агент для работы с YAML-деревом конфигурации, хостами и сетью",
+    about = "Starry - CLI and agent for YAML config trees, SSH hosts, secrets, and WireGuard mesh",
     after_help = "\
-Примеры:
+Examples:
+  starry init
+  starry init ./my-cluster
   starry config show
   starry config validate
   starry config export -o starry.bundle
@@ -36,15 +38,16 @@ pub const BUILD_VERSION: &str = concat!(
   starry hosts add
   starry hosts add bocchi --non-interactive --address 198.51.100.10 --login root --password secret
   starry agent status
+  starry mesh init --public bocchi
 
-Подробнее о группе команд: starry help <группа>"
+More help for a group: starry help <group>"
 )]
 pub struct Cli {
-    /// Директория с конфигурацией (по умолчанию текущая папка)
+    /// Configuration directory (defaults to current working directory)
     #[arg(short = 'c', long = "config", global = true, default_value = ".")]
     pub config: PathBuf,
 
-    /// Не задавать вопросы интерактивно — требовать все параметры через флаги
+    /// Never prompt interactively; require all parameters via flags
     #[arg(
         long = "non-interactive",
         visible_alias = "notinteractive",
@@ -58,22 +61,22 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Инициализировать папку конфигурации (создаёт `starry` и `hosts.yml`)
+    /// Initialize a configuration directory (`starry` and `hosts.yml`)
     Init(init::InitArgs),
 
-    /// Работа с YAML-деревом конфигурации (show, get, set, rm, validate, export, import)
+    /// Manage the YAML configuration tree (show, get, set, rm, validate, export, import)
     Config(config::ConfigArgs),
 
-    /// Управление хостами и SSH-параметрами (ls, add, rm)
+    /// Manage hosts and SSH settings (ls, add, rm)
     Hosts(hosts::HostsArgs),
 
-    /// Серверный демон для мониторинга хоста и сети (status, run)
+    /// Server daemon for host and network monitoring (info, deploy, status, run)
     Agent(agent::AgentArgs),
 
-    /// Шифрование секретов AES-256-GCM (блок `enc:` и ссылки `!enc.<name>`)
+    /// Encrypt secrets with AES-256-GCM (`enc:` block and `!enc.<name>` references)
     Secret(secret::SecretArgs),
 
-    /// WireGuard-меш (`starry0`): ключи, порты, IPv6 ULA /48 и конфиг
+    /// WireGuard mesh (`starry0`): keys, random ports, IPv6 ULA /48, and config
     Mesh(mesh::MeshArgs),
 }
 
