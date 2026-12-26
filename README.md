@@ -4,7 +4,7 @@
 
 ## Установка (одна строка)
 
-**Linux / macOS:**
+**Linux:**
 ```bash
 curl -fsSL https://raw.githubusercontent.com/perdub/starry/dev/install.sh | sh
 ```

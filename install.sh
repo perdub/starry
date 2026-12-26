@@ -9,9 +9,8 @@ arch="$(uname -m)"
 
 case "$os" in
   linux)  os="linux" ;;
-  darwin) os="macos" ;;
   *)
-    echo "Неподдерживаемая ОС: $os" >&2
+    echo "Неподдерживаемая ОС: $os (готовые сборки есть только для Linux и Windows)" >&2
     exit 1
     ;;
 esac
