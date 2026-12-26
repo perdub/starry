@@ -285,6 +285,7 @@ fn add_host(
             password,
             key,
         },
+        wg: None,
     };
     initial_host.validate(&host_name)?;
 
@@ -316,6 +317,7 @@ fn add_host(
                 password: None,
                 key: Some(priv_key),
             },
+            wg: None,
         }
     } else {
         initial_host

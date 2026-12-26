@@ -56,4 +56,7 @@ pub enum StarryError {
 
     #[error("Ошибка бандла: {0}")]
     Bundle(String),
+
+    #[error("Ошибка криптографии: {0}")]
+    Crypto(String),
 }

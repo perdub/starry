@@ -18,6 +18,8 @@ fn default_ssh_port() -> u16 {
 pub struct StarryConfig {
     #[serde(default)]
     pub hosts: BTreeMap<String, HostConfig>,
+    #[serde(default)]
+    pub enc: BTreeMap<String, String>,
 }
 
 /// Описание одного хоста.
@@ -27,6 +29,9 @@ pub struct HostConfig {
     pub address: String,
     /// Настройки SSH-подключения.
     pub ssh: SshConfig,
+    /// Параметры WireGuard-меша (`starry0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wg: Option<crate::mesh::WgNodeConfig>,
 }
 
 /// Параметры SSH-подключения к хосту.

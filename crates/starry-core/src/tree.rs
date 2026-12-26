@@ -19,6 +19,12 @@ const ROOT_FILENAMES: &[&str] = &["starry", "starry.yml", "starry.yaml"];
 ///   как строковый блок под полным именем файла.
 /// - Скрытые файлы и директории (начинающиеся с `.`) игнорируются.
 pub fn load_tree(root: impl AsRef<Path>) -> Result<Value, StarryError> {
+    let raw = load_tree_raw(root)?;
+    crate::refs::resolve_refs(&raw)
+}
+
+/// Загружает директорию как YAML-дерево без раскрытия ссылок `!путь.к.узлу`.
+pub fn load_tree_raw(root: impl AsRef<Path>) -> Result<Value, StarryError> {
     let root = root.as_ref();
     if !root.is_dir() {
         return Err(StarryError::NotADirectory(root.to_path_buf()));

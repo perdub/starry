@@ -35,6 +35,7 @@ fn generates_unique_host_names() {
                 password: Some("p".to_string()),
                 key: None,
             },
+            wg: None,
         },
     );
 

@@ -2,6 +2,8 @@ pub mod agent;
 pub mod config;
 pub mod hosts;
 pub mod init;
+pub mod mesh;
+pub mod secret;
 
 use std::path::PathBuf;
 
@@ -67,6 +69,12 @@ pub enum Commands {
 
     /// Серверный демон для мониторинга хоста и сети (status, run)
     Agent(agent::AgentArgs),
+
+    /// Шифрование секретов AES-256-GCM (блок `enc:` и ссылки `!enc.<name>`)
+    Secret(secret::SecretArgs),
+
+    /// WireGuard-меш (`starry0`): ключи, порты, IPv6 ULA /48 и конфиг
+    Mesh(mesh::MeshArgs),
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -85,6 +93,8 @@ pub fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Commands::Config(args) => config::run(args, &ctx),
         Commands::Hosts(args) => hosts::run(args, &ctx),
         Commands::Agent(args) => agent::run(args, &ctx),
+        Commands::Secret(args) => secret::run(args, &ctx),
+        Commands::Mesh(args) => mesh::run(args, &ctx),
     }
 }
 

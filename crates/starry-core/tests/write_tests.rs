@@ -127,6 +127,7 @@ fn set_host_and_remove_host_work_and_validate() {
             password: None,
             key: None,
         },
+        wg: None,
     };
     assert!(matches!(
         set_host(dir.path(), "bad", &bad).unwrap_err(),
@@ -141,6 +142,7 @@ fn set_host_and_remove_host_work_and_validate() {
             password: Some("secret".to_string()),
             key: None,
         },
+        wg: None,
     };
     set_host(dir.path(), "bocchi", &good).unwrap();
 
