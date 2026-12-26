@@ -23,10 +23,9 @@
 
   <ItemGroup>
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />
-    <Content Include="native\**\*" Condition="Exists('native')">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    <None Include="native\**\*" Condition="Exists('native')">
       <Pack>true</Pack>
-      <PackagePath>tools\$(TargetFramework)\any\native\%(RecursiveDir)%(Filename)%(Extension)</PackagePath>
-    </Content>
+      <PackagePath>tools\$(TargetFramework)\any\native</PackagePath>
+    </None>
   </ItemGroup>
 </Project>
