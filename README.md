@@ -207,7 +207,7 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-[QEMU workflow](.github/workflows/qemu.yml) проверяет Ubuntu и Debian через SSH
+[Ручной QEMU workflow](.github/workflows/qemu.yml) проверяет Ubuntu и Debian через SSH
 на двух отдельных виртуальных машинах. На Linux с установленными QEMU и
 `cloud-image-utils` тот же прогон запускается командой
 `bash scripts/test-qemu.sh target/debug/starry`. Образы и диагностические

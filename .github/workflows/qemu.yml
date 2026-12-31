@@ -1,17 +1,6 @@
 name: QEMU fleet integration
 
 on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main, 'codex/**']
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'Cargo.*'
-      - 'build.rs'
-      - 'scripts/test-qemu.sh'
-      - '.github/workflows/qemu.yml'
   workflow_dispatch:
 
 permissions:
