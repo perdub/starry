@@ -48,7 +48,7 @@ fn set_value_updates_nested_yaml_file_in_place() {
 
     set_value(dir.path(), "hosts.ryo.ssh.port", Value::from(2222)).unwrap();
 
-    // Корневой starry не должен загрязниться ключом hosts.
+    // The root configuration must not gain a hosts key.
     let root_raw = fs::read_to_string(dir.path().join("starry")).unwrap();
     assert!(!root_raw.contains("ryo"));
 
@@ -154,4 +154,25 @@ fn set_host_and_remove_host_work_and_validate() {
     let tree_after = load_tree(dir.path()).unwrap();
     let cfg_after = StarryConfig::from_value(&tree_after).unwrap();
     assert!(cfg_after.hosts.is_empty());
+}
+#[test]
+fn overlay_conflict_does_not_change_config_on_disk() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let original = "services: {app: {web: {image: nginx:alpine}}}\n";
+    fs::write(root.join("starry.yaml"), original).unwrap();
+    let overlay =
+        serde_yaml_ng::from_str("services: {app: {extra: {image: alpine}, web: {image: caddy:2}}}")
+            .unwrap();
+    let result = starry_core::tree::add_overlay(root, &overlay, |_| Ok(()));
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("services.app.web.image")
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("starry.yaml")).unwrap(),
+        original
+    );
 }

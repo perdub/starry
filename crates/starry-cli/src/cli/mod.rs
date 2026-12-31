@@ -1,8 +1,10 @@
 pub mod agent;
 pub mod config;
+pub mod docker;
 pub mod hosts;
 pub mod init;
 pub mod mesh;
+pub mod network;
 pub mod secret;
 
 use std::path::PathBuf;
@@ -78,6 +80,10 @@ pub enum Commands {
 
     /// WireGuard mesh (`starry0`): keys, random ports, IPv6 ULA /48, and config
     Mesh(mesh::MeshArgs),
+    /// Manage Docker services on a host
+    Docker(docker::DockerArgs),
+    /// Configure and apply WireGuard network settings
+    Network(network::NetworkArgs),
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -98,6 +104,8 @@ pub fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Commands::Agent(args) => agent::run(args, &ctx),
         Commands::Secret(args) => secret::run(args, &ctx),
         Commands::Mesh(args) => mesh::run(args, &ctx),
+        Commands::Docker(args) => docker::run(args, &ctx),
+        Commands::Network(args) => network::run(args, &ctx),
     }
 }
 

@@ -1,54 +1,52 @@
 use std::path::PathBuf;
 use thiserror::Error;
 
-/// Ошибки загрузки и проверки дерева конфигурации Starry.
+/// Errors from loading and validating Starry configuration.
 #[derive(Debug, Error)]
 pub enum StarryError {
-    #[error("Путь не является директорией: {0}")]
+    #[error("Not a directory: {0}")]
     NotADirectory(PathBuf),
 
-    #[error(
-        "В директории {0} не найден корневой файл конфигурации (ожидается `starry`, `starry.yml` или `starry.yaml`)"
-    )]
+    #[error("No root configuration in {0}. Expected `starry`, `starry.yml`, or `starry.yaml`")]
     MissingRootFile(PathBuf),
 
-    #[error("Корневой файл {0} должен содержать YAML-словарь (mapping)")]
+    #[error("Root file {0} must contain a YAML mapping")]
     RootMustBeMapping(PathBuf),
 
-    #[error("Конфликт по ключу `{key}` в {path}: {reason}")]
+    #[error("Conflict at key `{key}` in {path}: {reason}")]
     Conflict {
         path: PathBuf,
         key: String,
         reason: String,
     },
 
-    #[error("Ошибка ввода-вывода при чтении {path}: {source}")]
+    #[error("I/O error at {path}: {source}")]
     Io {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
 
-    #[error("Ошибка разбора YAML в {path}: {source}")]
+    #[error("Invalid YAML in {path}: {source}")]
     Yaml {
         path: PathBuf,
         #[source]
         source: serde_yaml_ng::Error,
     },
 
-    #[error("Некорректное имя файла или директории: {0}")]
+    #[error("Invalid file or directory name: {0}")]
     InvalidName(PathBuf),
 
-    #[error("Ключ `{0}` не найден в дереве конфигурации")]
+    #[error("Key `{0}` not found in the configuration tree")]
     KeyNotFound(String),
 
-    #[error("Ошибка схемы конфигурации: {source}")]
+    #[error("Invalid configuration schema: {source}")]
     Schema {
         #[source]
         source: serde_yaml_ng::Error,
     },
 
-    #[error("Ошибка валидации: {0}")]
+    #[error("Validation failed: {0}")]
     Validation(String),
 
     #[error("Ошибка SSH: {0}")]

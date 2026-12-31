@@ -14,6 +14,7 @@ clap.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
 starry-core.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

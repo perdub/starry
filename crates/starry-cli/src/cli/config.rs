@@ -67,6 +67,9 @@ pub enum ConfigAction {
         raw: bool,
     },
 
+    /// Copy a value or subtree to a new key
+    Copy { from: String, to: String },
+
     /// Delete a key (or mounted file) from the configuration
     #[command(visible_alias = "delete")]
     Rm {
@@ -124,6 +127,14 @@ pub fn run(args: ConfigArgs, ctx: &CliContext) -> Result<(), Box<dyn std::error:
             };
             set_value(dir, &key, parsed)?;
             println!("OK: set `{key}`");
+        }
+        ConfigAction::Copy { from, to } => {
+            let tree = load_tree(dir)?;
+            let value = get_path(&tree, &from).ok_or(StarryError::KeyNotFound(from))?;
+            if get_path(&tree, &to).is_some() {
+                return Err(format!("Key `{to}` already exists").into());
+            }
+            set_value(dir, &to, value.clone())?;
         }
         ConfigAction::Rm { key } => {
             remove_value(dir, &key)?;

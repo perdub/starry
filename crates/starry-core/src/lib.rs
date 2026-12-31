@@ -4,6 +4,7 @@ pub mod config;
 pub mod crypto;
 pub mod error;
 pub mod mesh;
+pub mod network;
 pub mod prompt;
 pub mod refs;
 pub mod ssh;

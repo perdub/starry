@@ -1,5 +1,6 @@
 # Rust
 /target/
+/.starry-tools/
 **/*.rs.bk
 
 # NuGet wrapper build artifacts
