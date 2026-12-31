@@ -2,10 +2,16 @@ use std::process::Stdio;
 
 use serde_json::{Map, Value, json};
 
+pub struct Inventory {
+    pub fragment: Value,
+    pub ids: std::collections::BTreeMap<String, String>,
+}
+
 pub fn inspect(
     mut ssh: super::SshCommand,
     host: &str,
-) -> Result<Value, Box<dyn std::error::Error>> {
+    selected: &[String],
+) -> Result<Inventory, Box<dyn std::error::Error>> {
     let output = ssh
         .arg("ids=$(docker ps -aq) || exit; if [ -n \"$ids\" ]; then docker inspect --type container $ids; else printf '[]'; fi")
         .stdin(Stdio::null())
@@ -18,22 +24,35 @@ pub fn inspect(
     let containers: Vec<Value> = serde_json::from_slice(&output.stdout)?;
     let mut services = Map::new();
     let mut volumes = Map::new();
+    let mut ids = std::collections::BTreeMap::new();
     for container in containers {
         let name = container["Name"]
             .as_str()
             .ok_or("Docker returned a container without a name")?
             .trim_start_matches('/');
+        if !selected.is_empty() && !selected.iter().any(|entry| entry == name) {
+            continue;
+        }
         report_unsupported(&container, name);
-        let service = convert(&container, &mut volumes)?;
+        let id = container["Id"]
+            .as_str()
+            .ok_or("Docker returned a container without an ID")?;
+        ids.insert(name.to_owned(), id.to_owned());
+        let mut service = convert(&container, &mut volumes)?;
+        service["x-starry"] = json!({"hosts": [host]});
         services.insert(name.to_owned(), service);
     }
-    let mut hosts = Map::new();
-    hosts.insert(host.to_owned(), Value::Object(services));
-    let mut result = json!({ "services": hosts });
+    if let Some(name) = selected.iter().find(|name| !services.contains_key(*name)) {
+        return Err(format!("Unknown container `{name}`").into());
+    }
+    let mut result = json!({ "services": services });
     if !volumes.is_empty() {
         result["volumes"] = Value::Object(volumes);
     }
-    Ok(result)
+    Ok(Inventory {
+        fragment: result,
+        ids,
+    })
 }
 
 fn report_unsupported(container: &Value, name: &str) {
@@ -69,14 +88,6 @@ fn convert(container: &Value, volumes: &mut Map<String, Value>) -> Result<Value,
         if let Some(value) = config[docker].as_str().filter(|value| !value.is_empty()) {
             service[compose] = json!(value.replace('$', "$$"));
         }
-    }
-    if let Some(env) = config["Env"].as_array() {
-        service["environment"] = json!(
-            env.iter()
-                .filter_map(Value::as_str)
-                .map(|entry| entry.replace('$', "$$"))
-                .collect::<Vec<_>>()
-        );
     }
     let health = &config["Healthcheck"];
     if let Some(test) = health["Test"].as_array() {

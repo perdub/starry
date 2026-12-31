@@ -5,19 +5,38 @@ hosts:
   app: {address: app.example.test, ssh: {login: deploy, key: key}}
   edge: {address: edge.example.test, ssh: {login: deploy, key: key}}
 services:
-  app:
-    web: {image: nginx:alpine, mesh_port: {port: 8000, target: 80}}
-  edge:
-    client: {image: alpine:3}
+  web: {image: nginx:alpine, x-starry: {hosts: [app], mesh_port: {port: 8000, target: 80}}}
+  client: {image: alpine:3, x-starry: {hosts: [edge]}}
 network:
   mesh:
     app: {address: 10.77.0.2, endpoint: "app.example.test:51820", listen_port: 51820, public_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}
     edge: {address: 10.77.0.1, endpoint: "edge.example.test:51820", listen_port: 51820, public_key: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA="}
   ingress:
     edge:
+      bind: 192.0.2.3
       https: {web.example.test: app.web}
       tcp: {8080: app.web}
 "#;
+
+#[test]
+fn renders_ipv6_mesh_routes_and_bracketed_port_bindings() {
+    let yaml = FLEET
+        .replace("10.77.0.1", "fd77::1")
+        .replace("10.77.0.2", "fd77::2");
+    let config = StarryConfig::from_value(&serde_yaml_ng::from_str(&yaml).unwrap()).unwrap();
+    assert!(
+        config
+            .network
+            .wireguard("edge")
+            .unwrap()
+            .contains("AllowedIPs = fd77::2/128")
+    );
+    let app = config.compose_for("app").unwrap();
+    assert_eq!(
+        app["services"]["web"]["ports"][0].as_str(),
+        Some("[fd77::2]:8000:80")
+    );
+}
 
 #[test]
 fn renders_consistent_mesh_alias_and_ingress_backend() {

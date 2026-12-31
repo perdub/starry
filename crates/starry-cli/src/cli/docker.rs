@@ -15,6 +15,12 @@ pub struct DockerArgs {
 
 #[derive(Debug, Subcommand)]
 enum DockerAction {
+    /// List existing containers and their IDs before choosing what to import
+    Discover {
+        host: String,
+        #[arg(default_value = ".")]
+        path: PathBuf,
+    },
     /// Upload the host's Compose configuration and install a Linux agent
     InstallAgent {
         host: String,
@@ -45,8 +51,11 @@ enum DockerAction {
         /// Merge the imported fragment into the local configuration
         #[arg(long)]
         write: bool,
+        /// Explicit names to include in the saved import
+        #[arg(long = "container", required_if_eq("write", "true"))]
+        containers: Vec<String>,
     },
-    /// Hand an existing container over to a Compose service with rollback
+    /// Record the identity of an existing container without restarting it
     Adopt {
         host: String,
         service: String,
@@ -63,6 +72,30 @@ enum DockerAction {
         #[arg(default_value = ".")]
         path: PathBuf,
     },
+    /// Preview desired service hashes and observed container state without changing the host
+    Plan {
+        host: String,
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        #[arg(long, default_value = "starry")]
+        project: String,
+        /// Explicitly review replacement of one adopted service
+        #[arg(long)]
+        replace_adopted: Option<String>,
+    },
+    /// Apply a previously reviewed plan to a host
+    Apply {
+        host: String,
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        #[arg(long, default_value = "starry")]
+        project: String,
+        #[arg(long)]
+        expect_plan: String,
+        /// Replace the adopted service selected in the reviewed plan
+        #[arg(long)]
+        replace_adopted: Option<String>,
+    },
     /// Start services on a host over SSH using Docker Compose
     Up {
         host: String,
@@ -78,17 +111,27 @@ pub fn run(
     ctx: &super::CliContext,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let path = match &mut args.action {
-        DockerAction::InstallAgent { path, .. }
+        DockerAction::Discover { path, .. }
+        | DockerAction::InstallAgent { path, .. }
         | DockerAction::Agent { path, .. }
         | DockerAction::Import { path, .. }
         | DockerAction::Adopt { path, .. }
         | DockerAction::Render { path, .. }
+        | DockerAction::Plan { path, .. }
+        | DockerAction::Apply { path, .. }
         | DockerAction::Up { path, .. } => path,
     };
     if path == Path::new(".") {
         *path = ctx.config_dir.clone();
     }
     match args.action {
+        DockerAction::Discover { host, path } => {
+            let config = StarryConfig::from_value(&load_tree(&path)?)?;
+            let target = config.hosts.get(&host).ok_or("Unknown host")?;
+            let mut command = ssh(target, &path)?;
+            command.arg("docker ps --all --no-trunc --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.ID}}'");
+            apply(&mut command, "")?;
+        }
         DockerAction::InstallAgent {
             host,
             path,
@@ -97,7 +140,7 @@ pub fn run(
         } => {
             validate_project(&project)?;
             let config = StarryConfig::from_value(&load_tree(&path)?)?;
-            let yaml = serde_yaml_ng::to_string(&config.compose_for(&host)?)?;
+            let yaml = serde_yaml_ng::to_string(&config.compose_for_runtime(&host)?)?;
             let mut command = ssh(&config.hosts[&host], &path)?;
             command.arg(privileged_script(
                 INSTALL_AGENT_SCRIPT,
@@ -114,12 +157,17 @@ pub fn run(
         } => {
             run_agent(&host, &path, &project, interval, once)?;
         }
-        DockerAction::Import { host, path, write } => {
+        DockerAction::Import {
+            host,
+            path,
+            write,
+            containers,
+        } => {
             let config = StarryConfig::from_value(&load_tree(&path)?)?;
             let target = config.hosts.get(&host).ok_or("Unknown host")?;
-            let fragment = import::inspect(ssh(target, &path)?, &host)?;
+            let fragment = import::inspect(ssh(target, &path)?, &host, &containers)?.fragment;
             eprintln!(
-                "Review imported environment values and unsupported Docker settings before adoption."
+                "Environment values are omitted. Review the imported settings before adoption."
             );
             let yaml = serde_yaml_ng::to_string(&fragment)?;
             if write {
@@ -146,8 +194,8 @@ pub fn run(
             let compose = config.compose_for(&host)?;
             let desired = compose["services"].get(&service).ok_or("Unknown service")?;
             let target = &config.hosts[&host];
-            let imported = import::inspect(ssh(target, &path)?, &host)?;
-            let source = imported["services"][&host]
+            let imported = import::inspect(ssh(target, &path)?, &host, &[original.to_owned()])?;
+            let source = imported.fragment["services"]
                 .get(original)
                 .ok_or("Unknown source container")?;
             let desired: serde_json::Value = serde_yaml_ng::from_value(desired.clone())?;
@@ -157,7 +205,11 @@ pub fn run(
                         .into(),
                 );
             }
-            for (name, value) in imported["volumes"].as_object().into_iter().flatten() {
+            for (name, value) in imported.fragment["volumes"]
+                .as_object()
+                .into_iter()
+                .flatten()
+            {
                 if desired["volumes"]
                     .as_array()
                     .into_iter()
@@ -171,15 +223,51 @@ pub fn run(
                 }
             }
             let mut command = ssh(target, &path)?;
-            command.arg(format!(
-                "sh -c '{}' -- {project} {service} {original}",
-                ADOPT_SCRIPT
-            ));
-            apply(&mut command, &serde_yaml_ng::to_string(&compose)?)?;
+            let id = imported
+                .ids
+                .get(original)
+                .ok_or("Unknown source container ID")?;
+            command.arg(privileged_script(ADOPT_SCRIPT, &[&project, &service, id]));
+            apply(&mut command, "")?;
         }
         DockerAction::Render { host, path } => {
             let config = StarryConfig::from_value(&load_tree(path)?)?;
             print!("{}", serde_yaml_ng::to_string(&config.compose_for(&host)?)?);
+        }
+        DockerAction::Plan {
+            host,
+            path,
+            project,
+            replace_adopted,
+        } => {
+            validate_project(&project)?;
+            let config = StarryConfig::from_value(&load_tree(&path)?)?;
+            let yaml = serde_yaml_ng::to_string(&config.compose_for_runtime(&host)?)?;
+            let mut command = ssh(&config.hosts[&host], &path)?;
+            command.arg(plan_command(&project, "", replace_adopted.as_deref())?);
+            apply(&mut command, &yaml)?;
+        }
+        DockerAction::Apply {
+            host,
+            path,
+            project,
+            expect_plan,
+            replace_adopted,
+        } => {
+            validate_project(&project)?;
+            if expect_plan.len() != 64 || !expect_plan.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                return Err("Expected plan must be a SHA-256 token from docker plan".into());
+            }
+            let config = StarryConfig::from_value(&load_tree(&path)?)?;
+            let yaml = serde_yaml_ng::to_string(&config.compose_for_runtime(&host)?)?;
+            let mut command = ssh(&config.hosts[&host], &path)?;
+            command.arg(plan_command(
+                &project,
+                &expect_plan,
+                replace_adopted.as_deref(),
+            )?);
+            apply(&mut command, &yaml)?;
         }
         DockerAction::Up {
             host,
@@ -187,12 +275,12 @@ pub fn run(
             project,
         } => {
             let config = StarryConfig::from_value(&load_tree(&path)?)?;
-            let yaml = serde_yaml_ng::to_string(&config.compose_for(&host)?)?;
+            let yaml = serde_yaml_ng::to_string(&config.compose_for_runtime(&host)?)?;
             let target = &config.hosts[&host];
             validate_project(&project)?;
             let mut command = ssh(target, &path)?;
             command.arg(format!(
-                "docker compose --project-name {project} -f - up -d"
+                "if [ -d /var/lib/starry/adopted-{project} ]; then echo 'Project has adopted containers; Compose up is disabled for this project' >&2; exit 1; fi; docker compose --project-name {project} -f - up -d"
             ));
             apply(&mut command, &yaml)?;
         }
@@ -200,42 +288,201 @@ pub fn run(
     Ok(())
 }
 
+fn plan_command(
+    project: &str,
+    token: &str,
+    replacement: Option<&str>,
+) -> Result<String, &'static str> {
+    let service = replacement.unwrap_or_default();
+    if replacement.is_some() {
+        validate_token(service)?;
+    }
+    let adopted = format!("/var/lib/starry/adopted-{project}");
+    let ordinary = format!("sh -c '{PLAN_SCRIPT}' -- {project} '{token}'");
+    let managed = privileged_script(PLAN_SCRIPT, &[project, token, service]);
+    if replacement.is_some() {
+        Ok(managed)
+    } else {
+        Ok(format!(
+            "if [ -d {adopted} ]; then {managed}; else {ordinary}; fi"
+        ))
+    }
+}
+
+const PLAN_SCRIPT: &str = r#"
+set -eu
+project=$1
+expected=${2:-}
+replacement=${3:-}
+registry=/var/lib/starry/adopted-$project
+if [ -d "$registry" ]; then
+    exec 8<"$registry"
+    flock -n 8 || { echo "Another adoption operation is running" >&2; exit 1; }
+fi
+manifest=$(mktemp)
+trap "rm -f -- \"$manifest\"" EXIT
+cat > "$manifest"
+compose() { docker compose --project-directory "$PWD" --project-name "$project" -f "$manifest" "$@"; }
+desired=$(compose config --hash "*")
+observed=$(docker ps -a --filter "label=com.docker.compose.project=$project" --format "{{.Label \"com.docker.compose.service\"}} {{.Label \"com.docker.compose.config-hash\"}} {{.State}} {{.ID}}")
+observed=$(printf "%s\n" "$observed" | LC_ALL=C sort)
+adopted=$(
+    for entry in "$registry"/*; do
+        [ -f "$entry" ] || continue
+        service=${entry##*/}
+        id=$(cat "$entry")
+        status=$(docker container inspect --format "{{.State.Status}} {{.State.StartedAt}}" "$id") || exit 1
+        printf "%s %s %s\n" "$service" "$id" "$status"
+    done
+)
+if [ -n "$replacement" ]; then
+    [ -f "$registry/$replacement" ] || { echo "Service is not adopted" >&2; exit 1; }
+    printf "%s\n" "$desired" | awk -v service="$replacement" "\$1 == service { found=1 } END { exit !found }" ||
+        { echo "Replacement service is missing from the manifest" >&2; exit 1; }
+    existing=$(compose ps --all --quiet "$replacement")
+    [ -z "$existing" ] || { echo "A Compose container already exists for the replacement" >&2; exit 1; }
+fi
+manifest_hash=$(sha256sum < "$manifest")
+token=$(printf "%s\n" "$project" "$manifest_hash" "$desired" "$observed" "$adopted" "$replacement" | sha256sum)
+token=${token%% *}
+if [ -n "$expected" ]; then
+    [ "$expected" = "$token" ] || { echo "Plan has changed; run docker plan again" >&2; exit 1; }
+    exec 9>"$HOME/.starry-compose-$project.lock"
+    flock -n 9 || { echo "Another apply is running for this project" >&2; exit 1; }
+    current=$(docker ps -a --filter "label=com.docker.compose.project=$project" --format "{{.Label \"com.docker.compose.service\"}} {{.Label \"com.docker.compose.config-hash\"}} {{.State}} {{.ID}}")
+    current=$(printf "%s\n" "$current" | LC_ALL=C sort)
+    [ "$current" = "$observed" ] || { echo "Container state has changed; run docker plan again" >&2; exit 1; }
+    if [ -n "$replacement" ]; then
+        id=$(cat "$registry/$replacement")
+        status=$(docker container inspect --format "{{.State.Status}}" "$id")
+        case "$status" in running|exited|created) ;; *) echo "Unsupported adopted container state: $status" >&2; exit 1 ;; esac
+        compose pull "$replacement"
+        changed=no
+        recover() {
+            result=$?
+            trap - EXIT
+            if [ "$changed" = yes ]; then
+                compose rm -sf "$replacement" || echo "Could not remove the failed replacement" >&2
+                if [ "$status" = running ]; then
+                    docker start "$id" || echo "Could not restart the original container" >&2
+                fi
+            fi
+            rm -f -- "$manifest"
+            exit "$result"
+        }
+        trap recover EXIT
+        trap "exit 1" HUP INT TERM
+        changed=yes
+        if [ "$status" = running ]; then docker stop "$id"; fi
+        compose up --detach --no-deps --wait --wait-timeout 60 "$replacement"
+        install -d -m 755 "$registry/replaced"
+        mv -f -- "$registry/$replacement" "$registry/replaced/$replacement"
+        changed=no
+        printf "Replaced %s; original container %s is retained\n" "$replacement" "$id"
+        exit 0
+    fi
+    if [ -n "$adopted" ]; then
+        set --
+        managed=no
+        while read -r service hash; do
+            [ -n "$service" ] || continue
+            if [ -f "$registry/$service" ]; then
+                id=$(cat "$registry/$service")
+                if [ "$(docker container inspect --format "{{.State.Status}}" "$id")" = exited ]; then
+                    docker start "$id"
+                fi
+            else
+                managed=yes
+            fi
+        done <<EOF
+$desired
+EOF
+        # Compose must not start a parallel container for an adopted service.
+        while read -r service hash; do
+            [ -n "$service" ] || continue
+            if [ -f "$registry/$service" ]; then
+                [ -z "$(compose ps --all --quiet "$service")" ] || {
+                    echo "A Compose container already exists for an adopted service" >&2
+                    exit 1
+                }
+                set -- "$@" --scale "$service=0"
+            fi
+        done <<EOF
+$desired
+EOF
+        if [ "$managed" = yes ]; then compose up --detach --wait --wait-timeout 60 "$@"; fi
+        exit 0
+    fi
+    umask 077
+    state="$HOME/.local/state/starry/$project"
+    mkdir -p "$state"
+    staged=$(mktemp "$state/.manifest.XXXXXX")
+    trap "rm -f -- \"$manifest\" \"$staged\"" EXIT
+    cat "$manifest" > "$staged"
+    if compose up --detach --wait --wait-timeout 60; then
+        mv -f -- "$staged" "$state/last-good.yaml"
+    elif [ -f "$state/last-good.yaml" ]; then
+        echo "Apply failed; restoring the last successful Compose configuration" >&2
+        if ! docker compose --project-directory "$PWD" --project-name "$project" -f "$state/last-good.yaml" up --detach --wait --wait-timeout 60; then
+            echo "Rollback failed; manual recovery is required" >&2
+        fi
+        exit 1
+    else
+        echo "Apply failed; no previous successful Compose configuration is available" >&2
+        exit 1
+    fi
+    exit 0
+fi
+printf "%s\n" "$desired" | while read -r service hash; do
+    [ -n "$service" ] || continue
+    matches=$(printf "%s\n" "$observed" | awk -v service="$service" "\$1 == service { print \$2, \$3 }")
+    if [ "$service" = "$replacement" ]; then
+        action=replace-adopted
+    elif [ -f "$registry/$service" ]; then
+        action=adopted
+    elif [ -z "$matches" ]; then
+        action=create
+    elif [ "$matches" = "$hash running" ]; then
+        action=unchanged
+    else
+        action=reconcile
+    fi
+    printf "%s %s\n" "$action" "$service"
+done
+printf "plan %s\n" "$token"
+"#;
+
 const ADOPT_SCRIPT: &str = r#"
 set -eu
 project=$1 service=$2 source=$3
-directory=$(mktemp -d)
-compose() { docker compose --project-name "$project" -f "$directory/compose.yaml" "$@"; }
-rollback=false running=false id=
-cleanup() {
-    status=$?
-    trap - EXIT
-    if [ "$rollback" = true ]; then
-        compose rm --stop --force "$service" || status=1
-        if [ "$running" = true ]; then docker start "$id" || status=1; fi
-    fi
-    rm -f -- "$directory/compose.yaml"
-    rmdir -- "$directory"
-    exit "$status"
+[ ! -e "/etc/starry/$project/compose.yaml" ] || {
+    echo "Disable and remove the existing Compose agent configuration before adoption" >&2
+    exit 1
 }
-trap cleanup EXIT
-trap "exit 1" HUP INT TERM
-cat > "$directory/compose.yaml"
-compose config --quiet
-existing=$(compose ps --all --quiet "$service")
-[ -z "$existing" ] || { echo "Target service already exists" >&2; exit 1; }
 id=$(docker container inspect --format "{{.Id}}" "$source")
-running=$(docker container inspect --format "{{.State.Running}}" "$id")
-compose pull "$service"
-rollback=true
-if [ "$running" = true ]; then docker stop "$id"; fi
-compose up --detach --no-deps --wait --wait-timeout 60 "$service"
-rollback=false
-echo "Adoption succeeded. The original container is retained."
+directory=/var/lib/starry/adopted-$project
+install -d -m 755 /var/lib/starry "$directory"
+exec 8<"$directory"
+flock -n 8 || { echo "Another adoption operation is running" >&2; exit 1; }
+temporary=$(mktemp "$directory/.entry.XXXXXX")
+trap "rm -f -- \"$temporary\"" EXIT
+printf "%s\n" "$id" > "$temporary"
+if ! ln "$temporary" "$directory/$service"; then
+    [ "$(cat "$directory/$service")" = "$id" ] || {
+        echo "Service is already associated with another container" >&2
+        exit 1
+    }
+fi
+printf "Adopted %s as %s without restarting it\n" "$id" "$service"
 "#;
 
 const INSTALL_AGENT_SCRIPT: &str = r#"
 set -eu
 project=$1 interval=$2
+[ ! -d "/var/lib/starry/adopted-$project" ] || {
+    echo "Project has adopted containers; Compose agent installation is disabled for this project" >&2
+    exit 1
+}
 if [ -d /run/systemd/system ]; then
     init=systemd
 elif command -v rc-service >/dev/null && command -v supervise-daemon >/dev/null; then
@@ -340,10 +587,19 @@ fn run_agent(
     once: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     validate_project(project)?;
+    if Path::new("/var/lib/starry")
+        .join(format!("adopted-{project}"))
+        .is_dir()
+    {
+        return Err(
+            "Project has adopted containers; Compose reconciliation is disabled for this project"
+                .into(),
+        );
+    }
     loop {
         let result = (|| {
             let config = StarryConfig::from_value(&load_tree(path)?)?;
-            let yaml = serde_yaml_ng::to_string(&config.compose_for(host)?)?;
+            let yaml = serde_yaml_ng::to_string(&config.compose_for_runtime(host)?)?;
             let project_arg = format!("--project-name={project}");
             let mut pull = Command::new("docker");
             pull.args([

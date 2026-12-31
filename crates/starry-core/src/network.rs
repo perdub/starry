@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, SocketAddr};
 
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
@@ -16,7 +16,7 @@ pub struct Network {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MeshNode {
-    pub address: Ipv4Addr,
+    pub address: IpAddr,
     pub endpoint: String,
     pub listen_port: u16,
     pub public_key: String,
@@ -30,10 +30,13 @@ pub struct MeshPort {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ingress {
+    pub bind: Option<IpAddr>,
     #[serde(default)]
     pub https: BTreeMap<String, String>,
     #[serde(default)]
     pub tcp: BTreeMap<u16, String>,
+    #[serde(default)]
+    pub rama_tcp: BTreeMap<u16, String>,
     #[serde(default)]
     pub internal_tls: bool,
 }
@@ -59,10 +62,10 @@ impl Network {
                 )));
             }
         }
-        for (host, services) in &config.services {
+        for host in config.hosts.keys() {
             let mut ports = BTreeSet::new();
-            for (name, service) in services {
-                if let Some(port) = &service.mesh_port
+            for (name, service) in config.services_on(host) {
+                if let Some(port) = &service.placement.mesh_port
                     && (!self.mesh.contains_key(host)
                         || !valid_dns_label(name)
                         || port.port == 0
@@ -79,6 +82,15 @@ impl Network {
             if !self.mesh.contains_key(host) {
                 return Err(invalid(format!("Ingress host `{host}` must join the mesh")));
             }
+            if (!ingress.https.is_empty()
+                || !ingress.tcp.is_empty()
+                || !ingress.rama_tcp.is_empty())
+                && ingress.bind.is_none()
+            {
+                return Err(invalid(format!(
+                    "Ingress on `{host}` requires an explicit bind address"
+                )));
+            }
             for (domain, target) in &ingress.https {
                 if !domain.contains('.') || !domain.split('.').all(valid_dns_label) {
                     return Err(invalid(format!("Invalid HTTPS domain `{domain}`")));
@@ -93,8 +105,44 @@ impl Network {
                 }
                 self.backend(config, target)?;
             }
+            for (port, target) in &ingress.rama_tcp {
+                if *port == 0
+                    || ingress.tcp.contains_key(port)
+                    || (!ingress.https.is_empty() && [80, 443].contains(port))
+                {
+                    return Err(invalid(format!(
+                        "Invalid or conflicting Rama TCP ingress port `{port}`"
+                    )));
+                }
+                self.backend(config, target)?;
+            }
         }
         Ok(())
+    }
+
+    pub fn rama_routes(
+        &self,
+        config: &StarryConfig,
+        host: &str,
+    ) -> Result<Vec<(SocketAddr, SocketAddr)>, StarryError> {
+        let ingress = self
+            .ingress
+            .get(host)
+            .ok_or_else(|| invalid("Host has no ingress configuration"))?;
+        let bind = ingress
+            .bind
+            .ok_or_else(|| invalid("Ingress requires an explicit bind address"))?;
+        ingress
+            .rama_tcp
+            .iter()
+            .map(|(port, target)| {
+                let upstream = self
+                    .backend(config, target)?
+                    .parse()
+                    .map_err(|_| invalid("Invalid Rama upstream socket address"))?;
+                Ok((SocketAddr::new(bind, *port), upstream))
+            })
+            .collect()
     }
 
     pub fn wireguard(&self, host: &str) -> Result<String, StarryError> {
@@ -104,14 +152,16 @@ impl Network {
             .get(host)
             .ok_or_else(|| invalid(format!("Unknown mesh host `{host}`")))?;
         let mut output = format!(
-            "[Interface]\nAddress = {}/32\nListenPort = {}\n",
-            node.address, node.listen_port
+            "[Interface]\nAddress = {}/{}\nListenPort = {}\n",
+            node.address,
+            host_prefix(node.address),
+            node.listen_port
         );
         for (peer, remote) in self.mesh.iter().filter(|(peer, _)| peer.as_str() != host) {
             writeln!(
                 output,
-                "\n# {peer}\n[Peer]\nPublicKey = {}\nAllowedIPs = {}/32\nEndpoint = {}\nPersistentKeepalive = 25",
-                remote.public_key, remote.address, remote.endpoint
+                "\n# {peer}\n[Peer]\nPublicKey = {}\nAllowedIPs = {}/{}\nEndpoint = {}\nPersistentKeepalive = 25",
+                remote.public_key, remote.address, host_prefix(remote.address), remote.endpoint
             ).expect("writing to a String cannot fail");
         }
         Ok(output)
@@ -126,14 +176,13 @@ impl Network {
         if !self.mesh.contains_key(host) {
             return Ok(());
         }
-        let aliases: Vec<_> = config
-            .services
+        let aliases: Vec<_> = self
+            .mesh
             .iter()
-            .filter_map(|(node, services)| self.mesh.get(node).map(|peer| (node, peer, services)))
-            .flat_map(|(node, peer, services)| {
-                services
-                    .iter()
-                    .filter(|(_, s)| s.mesh_port.is_some())
+            .flat_map(|(node, peer)| {
+                config
+                    .services_on(node)
+                    .filter(|(_, s)| s.placement.mesh_port.is_some())
                     .map(move |(name, _)| {
                         (format!("{name}.{node}.starry"), peer.address.to_string())
                     })
@@ -174,6 +223,9 @@ impl Network {
         let Some(ingress) = self.ingress.get(host) else {
             return Ok(());
         };
+        let Some(bind) = ingress.bind else {
+            return Ok(());
+        };
         if !ingress.https.is_empty() {
             let mut caddy = String::new();
             for (domain, target) in &ingress.https {
@@ -191,6 +243,10 @@ impl Network {
                 "caddy:2",
                 "/etc/caddy/Caddyfile",
                 caddy,
+                [80, 443]
+                    .iter()
+                    .map(|port| format!("{}:{port}", SocketAddr::new(bind, *port)))
+                    .collect(),
             )?;
         }
         if !ingress.tcp.is_empty() {
@@ -212,6 +268,11 @@ impl Network {
                 "haproxy:3.2-alpine",
                 "/usr/local/etc/haproxy/haproxy.cfg",
                 haproxy,
+                ingress
+                    .tcp
+                    .keys()
+                    .map(|port| format!("{}:{port}", SocketAddr::new(bind, *port)))
+                    .collect(),
             )?;
         }
         Ok(())
@@ -221,14 +282,11 @@ impl Network {
         let resolve = || {
             let (host, name) = target.split_once('.')?;
             let node = self.mesh.get(host)?;
-            let port = config
-                .services
-                .get(host)?
-                .get(name)?
-                .mesh_port
-                .as_ref()?
-                .port;
-            Some(format!("{}:{port}", node.address))
+            let (_, service) = config
+                .services_on(host)
+                .find(|(service, _)| service.as_str() == name)?;
+            let port = service.placement.mesh_port.as_ref()?.port;
+            Some(SocketAddr::new(node.address, port).to_string())
         };
         resolve().ok_or_else(|| {
             invalid(format!(
@@ -238,6 +296,10 @@ impl Network {
     }
 }
 
+fn host_prefix(address: IpAddr) -> u8 {
+    if address.is_ipv4() { 32 } else { 128 }
+}
+
 fn add_proxy(
     services: &mut Mapping,
     files: &mut Mapping,
@@ -245,13 +307,14 @@ fn add_proxy(
     image: &str,
     target: &str,
     content: String,
+    ports: Vec<String>,
 ) -> Result<(), StarryError> {
     if services.contains_key(name) || files.contains_key(name) {
         return Err(invalid(format!("`{name}` is reserved for Starry ingress")));
     }
     let mut service = serde_yaml_ng::to_value(serde_json::json!({
         "image": image,
-        "network_mode": "host",
+        "ports": ports,
         "restart": "unless-stopped",
         "configs": [{"source":name,"target":target}]
     }))

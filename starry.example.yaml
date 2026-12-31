@@ -1,0 +1,22 @@
+# Save this as starry.yaml in a dedicated configuration directory.
+hosts:
+  app:
+    address: app.example.invalid
+    ssh:
+      login: deploy
+      port: 22
+      key: /home/alice/.ssh/starry
+
+services:
+  web:
+    image: nginx:alpine
+    x-starry:
+      hosts: [app]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:80"
+    volumes:
+      - web-data:/usr/share/nginx/html
+
+volumes:
+  web-data: {}

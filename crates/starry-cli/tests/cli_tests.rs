@@ -4,7 +4,43 @@ use std::process::Command;
 use tempfile::tempdir;
 
 fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_starry"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_starry"));
+    command.env(
+        "STARRY_MASTER_KEY",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    );
+    command
+}
+
+#[test]
+fn hosts_add_requires_master_key_before_writing_credentials() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("starry"), "{}\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_starry"))
+        .env_remove("STARRY_MASTER_KEY")
+        .args([
+            "-c",
+            dir.path().to_str().unwrap(),
+            "--non-interactive",
+            "hosts",
+            "add",
+            "example",
+            "--address",
+            "192.0.2.1",
+            "--login",
+            "root",
+            "--password",
+            "sentinel-password",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        !fs::read_to_string(dir.path().join("starry"))
+            .unwrap()
+            .contains("sentinel-password")
+    );
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("sentinel-password"));
 }
 
 #[test]
@@ -140,6 +176,9 @@ fn cli_end_to_end_config_hosts_bundle_and_agent_flow() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(String::from_utf8_lossy(&out.stderr).contains("starry version "));
+    let stored = fs::read_to_string(dir.path().join("starry")).unwrap();
+    assert!(!stored.contains("secret"));
+    assert!(stored.contains("ENC[AES256_GCM:v1:"));
 
     // hosts add with auto-generated name (also check --notinteractive alias)
     let out = bin()

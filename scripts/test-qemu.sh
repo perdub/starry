@@ -123,19 +123,36 @@ hosts:
   app: {address: 127.0.0.1, ssh: {login: starry, port: 22222, key: "$key"}}
 EOF
 
-echo "Testing Docker import, failed adoption rollback, and volume retention"
+echo "Testing agent installation and Unix socket requests over SSH"
+"$starry" -c "$config" agent deploy edge --agent-bin "$(dirname "$starry")/starry-agent"
+"$starry" -c "$config" agent remote-status edge --capabilities | grep -q '"capabilities"'
+guest 22221 'sudo systemctl restart starry-agent.service'
+for attempt in {1..15}; do
+    if "$starry" -c "$config" agent remote-status edge >/dev/null 2>&1; then break; fi
+    sleep 1
+done
+"$starry" -c "$config" agent remote-status edge | grep -q '"status"'
+
+echo "Testing selected Docker import, adoption without restart, and volume retention"
 guest 22222 'docker run -d --name legacy -p 8088:80 -v legacy-data:/var/cache/nginx nginx:alpine'
 guest 22222 'docker exec legacy sh -c "echo retained >/var/cache/nginx/starry-test"'
-"$starry" docker import app "$config" --write
-"$starry" -c "$config" config set services.app.legacy.healthcheck '{test: [CMD, "false"], interval: 1s, retries: 1}'
-if "$starry" docker adopt app legacy "$config"; then
-    echo "Adoption with a failing health check unexpectedly succeeded" >&2
-    exit 1
-fi
-[[ $(guest 22222 'docker inspect --format "{{.State.Running}}" legacy') == true ]]
-"$starry" -c "$config" config rm services.app.legacy.healthcheck
-"$starry" docker adopt app legacy "$config"
-[[ $(guest 22222 'docker exec starry-legacy-1 cat /var/cache/nginx/starry-test') == retained ]]
+legacy_before=$(guest 22222 'docker inspect --format "{{.Id}} {{.State.StartedAt}}" legacy')
+"$starry" docker import app "$config" --write --container legacy
+"$starry" docker adopt app legacy "$config" --project adopted-fixture
+[[ $(guest 22222 'docker inspect --format "{{.Id}} {{.State.StartedAt}}" legacy') == "$legacy_before" ]]
+token=$("$starry" docker plan app "$config" --project adopted-fixture | awk '/^plan / { print $2 }')
+"$starry" docker apply app "$config" --project adopted-fixture --expect-plan "$token"
+[[ $(guest 22222 'docker inspect --format "{{.Id}} {{.State.StartedAt}}" legacy') == "$legacy_before" ]]
+[[ $(guest 22222 'docker exec legacy cat /var/cache/nginx/starry-test') == retained ]]
+"$starry" -c "$config" config rm services.legacy
+
+echo "Testing local backup and restore to a new volume"
+guest 22222 'docker stop legacy' >/dev/null
+backup_id=$("$starry" -c "$config" backup app run legacy-data)
+"$starry" -c "$config" backup app verify "$backup_id"
+"$starry" -c "$config" backup app restore "$backup_id" legacy-restored
+[[ $(guest 22222 'docker run --rm --network none -v legacy-restored:/data:ro alpine:3 cat /data/starry-test') == retained ]]
+guest 22222 'docker start legacy' >/dev/null
 
 echo "Testing WireGuard, service names, and TCP/HTTPS ingress"
 edge_key=$("$starry" network key edge "$config")
@@ -146,6 +163,8 @@ mesh:
   app: {address: 10.77.0.2, endpoint: "10.0.2.2:15182", listen_port: 51820, public_key: "$app_key"}
 ingress:
   edge:
+    bind: 0.0.0.0
+    rama_tcp: {8081: app.web}
     internal_tls: true
     https: {web.starry.test: app.web}
     tcp: {8080: app.web}
@@ -153,17 +172,31 @@ EOF
 guest 22222 'docker run -d --restart unless-stopped --name smoke-registry -p 127.0.0.1:5000:5000 registry:2 &&
     docker tag nginx:alpine localhost:5000/starry-web:rolling &&
     docker push localhost:5000/starry-web:rolling'
-"$starry" -c "$config" config set services.app.web '{image: "localhost:5000/starry-web:rolling", mesh_port: {port: 8000, target: 80}}'
-"$starry" -c "$config" config set services.edge.client '{image: alpine:3, command: [sleep, infinity]}'
+"$starry" -c "$config" config set services.web '{image: "localhost:5000/starry-web:rolling", x-starry: {hosts: [app], mesh_port: {port: 8000, target: 80}}}'
+"$starry" -c "$config" config set services.client '{image: alpine:3, command: [sleep, infinity], x-starry: {hosts: [edge]}}'
 "$starry" -c "$config" config validate
 "$starry" network up edge "$config"
 "$starry" network up app "$config"
-"$starry" docker up app "$config"
+plan=$("$starry" docker plan app "$config")
+printf '%s\n' "$plan" | grep -Fx 'create web'
+token=$(printf '%s\n' "$plan" | awk '/^plan / { print $2 }')
+"$starry" docker apply app "$config" --expect-plan "$token"
 "$starry" docker up edge "$config"
+"$starry" network proxy-up edge "$config"
+guest 22221 'curl -fsS http://127.0.0.1:8081/' | grep -q 'Welcome to nginx'
 
 original=$(guest 22222 'docker inspect --format "{{.Id}}" starry-web-1')
 "$starry" docker up app "$config"
 [[ $(guest 22222 'docker inspect --format "{{.Id}}" starry-web-1') == "$original" ]]
+"$starry" docker plan app "$config" | grep -Fx 'unchanged web'
+"$starry" -c "$config" config set services.web.healthcheck '{test: [CMD, "false"], interval: 1s, retries: 1}'
+token=$("$starry" docker plan app "$config" | awk '/^plan / { print $2 }')
+if "$starry" docker apply app "$config" --expect-plan "$token"; then
+    echo "Apply with a failing health check unexpectedly succeeded" >&2
+    exit 1
+fi
+"$starry" -c "$config" config rm services.web.healthcheck
+"$starry" docker plan app "$config" | grep -Fx 'unchanged web'
 guest 22221 'docker exec starry-client-1 wget -qO- http://web.app.starry:8000' | grep -q 'Welcome to nginx'
 curl --fail --retry 10 --retry-connrefused http://127.0.0.1:18080/ | grep -q 'Welcome to nginx'
 guest 22221 'docker exec starry-starry-https-1 cat /data/caddy/pki/authorities/local/root.crt' > "$work/caddy-ca.pem"
@@ -180,7 +213,7 @@ for attempt in {1..30}; do
     sleep 2
 done
 [[ -n $restored && $original != "$restored" ]]
-[[ $(guest 22222 'docker exec starry-legacy-1 cat /var/cache/nginx/starry-test') == retained ]]
+[[ $(guest 22222 'docker exec legacy cat /var/cache/nginx/starry-test') == retained ]]
 
 original_image=$(guest 22222 'docker inspect --format "{{.Image}}" starry-web-1')
 guest 22222 'printf "FROM nginx:alpine\nLABEL starry.smoke.revision=2\n" |
@@ -192,7 +225,21 @@ for attempt in {1..45}; do
     sleep 2
 done
 [[ -n $upgraded && $upgraded != "$original_image" ]]
-[[ $(guest 22222 'docker exec starry-legacy-1 cat /var/cache/nginx/starry-test') == retained ]]
+[[ $(guest 22222 'docker exec legacy cat /var/cache/nginx/starry-test') == retained ]]
+
+echo "Testing apply of an exact Git revision"
+git -C "$config" init -q
+git -C "$config" add -- starry.yaml network.yaml
+git -C "$config" -c user.name='Starry fixture' -c user.email='fixture@example.invalid' commit -qm 'Fixture deployment'
+bash scripts/apply-revision.sh "$starry" "$config" HEAD app starry
+
+echo "Testing explicit replacement of the adopted container"
+"$starry" docker import app "$config" --write --container legacy
+token=$("$starry" docker plan app "$config" --project adopted-fixture --replace-adopted legacy | awk '/^plan / { print $2 }')
+"$starry" docker apply app "$config" --project adopted-fixture --replace-adopted legacy --expect-plan "$token"
+[[ $(guest 22222 'docker inspect --format "{{.State.Status}}" legacy') == exited ]]
+[[ $(guest 22222 'docker exec adopted-fixture-legacy-1 cat /var/cache/nginx/starry-test') == retained ]]
+"$starry" -c "$config" config rm services.legacy
 
 echo "Testing recovery after Debian reboots"
 guest 22222 'sudo systemctl reboot' || true

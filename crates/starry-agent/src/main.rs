@@ -3,6 +3,11 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 use starry_core::{collect_status, run_monitor_loop};
 
+#[cfg(unix)]
+mod ipc;
+#[cfg(unix)]
+mod proxy;
+
 #[cfg(windows)]
 fn enable_utf8_console() {
     const CP_UTF8: u32 = 65001;
@@ -33,6 +38,29 @@ struct AgentCli {
 
 #[derive(Debug, Subcommand)]
 enum AgentCommand {
+    #[cfg(unix)]
+    /// Forward TCP connections to a fixed upstream using Rama
+    ProxyTcp {
+        #[arg(long)]
+        bind: std::net::SocketAddr,
+        #[arg(long)]
+        upstream: std::net::SocketAddr,
+    },
+    #[cfg(unix)]
+    /// Serve requests on a local Unix socket
+    Serve {
+        #[arg(long, default_value = "/run/starry/agent.sock")]
+        socket: std::path::PathBuf,
+    },
+
+    #[cfg(unix)]
+    /// Query the local agent
+    Request {
+        #[arg(value_enum)]
+        operation: Operation,
+        #[arg(long, default_value = "/run/starry/agent.sock")]
+        socket: std::path::PathBuf,
+    },
     /// Show current host status and discovered network interfaces
     Status {
         /// Output format
@@ -46,6 +74,13 @@ enum AgentCommand {
         #[arg(long, default_value_t = 15)]
         interval: u64,
     },
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum Operation {
+    Status,
+    Capabilities,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -69,6 +104,18 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let cli = AgentCli::parse();
     match cli.command {
+        #[cfg(unix)]
+        AgentCommand::ProxyTcp { bind, upstream } => proxy::serve(bind, upstream),
+        #[cfg(unix)]
+        AgentCommand::Serve { socket } => ipc::serve(&socket),
+        #[cfg(unix)]
+        AgentCommand::Request { operation, socket } => ipc::request(
+            &socket,
+            match operation {
+                Operation::Status => "status",
+                Operation::Capabilities => "capabilities",
+            },
+        ),
         AgentCommand::Status { format } => {
             let status = collect_status();
             match format {

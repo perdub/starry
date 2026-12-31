@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod backup;
 pub mod config;
 pub mod docker;
 pub mod hosts;
@@ -74,6 +75,8 @@ pub enum Commands {
 
     /// Server daemon for host and network monitoring (info, deploy, status, run)
     Agent(agent::AgentArgs),
+    /// Manage local backups of stopped Docker volumes
+    Backup(backup::BackupArgs),
 
     /// Encrypt secrets with AES-256-GCM (`enc:` block and `!enc.<name>` references)
     Secret(secret::SecretArgs),
@@ -102,6 +105,7 @@ pub fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Commands::Config(args) => config::run(args, &ctx),
         Commands::Hosts(args) => hosts::run(args, &ctx),
         Commands::Agent(args) => agent::run(args, &ctx),
+        Commands::Backup(args) => backup::run(args, &ctx),
         Commands::Secret(args) => secret::run(args, &ctx),
         Commands::Mesh(args) => mesh::run(args, &ctx),
         Commands::Docker(args) => docker::run(args, &ctx),

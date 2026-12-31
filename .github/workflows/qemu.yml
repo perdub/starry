@@ -15,6 +15,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked
+      - run: cargo test --workspace --locked
       - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils cloud-image-utils
       - run: bash scripts/test-qemu.sh target/debug/starry
       - uses: actions/upload-artifact@v4

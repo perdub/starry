@@ -8,6 +8,7 @@
 
 - [Установка (Linux, Windows, NuGet `starrycli`, сборка)](docs/installation.md)
 - [Конфигурация, `!`-ссылки, `export`/`import`](docs/configuration.md)
+- [Актуальная YAML-схема](CONFIGURATION.md) и [пример](starry.example.yaml)
 - [Хосты и SSH (`hosts ls`, интерактивный `add`, `--bootstrap`, `--new-password`)](docs/hosts-and-ssh.md)
 - [Секреты (`AES-256-GCM + AAD`, блок `enc:`, `STARRY_MASTER_KEY`)](docs/secrets.md)
 - [WireGuard-меш (`starry0`, `public`/`nat`, IPv6 ULA `/48`)](docs/mesh.md)
@@ -65,15 +66,16 @@ hosts:
       key: /home/alice/.ssh/starry
 
 services:
-  bocchi:
-    web:
-      image: nginx:alpine
-      restart: unless-stopped
-      ports:
-        - "8080:80"
-      volumes:
-        - /srv/web/html:/usr/share/nginx/html:ro
-        - web-data:/var/cache/nginx
+  web:
+    image: nginx:alpine
+    x-starry:
+      hosts: [bocchi]
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    volumes:
+      - /srv/web/html:/usr/share/nginx/html:ro
+      - web-data:/var/cache/nginx
 
 volumes:
   web-data: {}
@@ -95,37 +97,72 @@ Compose на VPS должен поддерживать `configs.content` (2.23.1
 или путь относительно каталога конфигурации. Docker Engine и Docker Compose
 должны уже работать на VPS, пользователь SSH должен иметь доступ к Docker,
 а ключ сервера должен быть известен локальному OpenSSH.
+Для `hosts add` задайте `STARRY_MASTER_KEY` в окружении. Команда шифрует
+SSH-пароль или приватный ключ перед сохранением. Открытые секреты в старых
+конфигах нужно перенести отдельно.
 
 ```bash
 starry -c ./cfg config validate
 starry docker render bocchi ./cfg
-starry docker up bocchi ./cfg
+starry docker plan bocchi ./cfg
+starry docker apply bocchi ./cfg --expect-plan <токен>
 ```
 
-`render` выводит Compose YAML для выбранного хоста. `up` передаёт этот YAML
-по SSH в удалённый `docker compose up -d`. Starry берёт сервисы из
-`services.<хост>.<сервис>` и передаёт их поля Compose. Именованные тома
+`render` выводит Compose YAML для выбранного хоста. `plan` показывает,
+что требуется создать или сверить, и выдаёт токен. `apply` сверяет токен
+с текущей конфигурацией и контейнерами, затем запускает Compose через SSH.
+После успешной проверки готовности сохраняется копия применённого Compose.
+При отказе следующего запуска Starry пытается применить последнюю рабочую
+копию. Это не восстанавливает содержимое томов.
+Для прямого применения остаётся команда `docker up`. Starry берёт сервисы из
+общего раздела `services` по списку `x-starry.hosts` и передаёт их поля Compose.
+При переносе старого конфига поднимите сервис на один уровень и внесите
+прежнее имя хоста в `x-starry.hosts`. Именованные тома
 локальны для VPS. Для файловых монтирований указывайте абсолютные пути на VPS.
 Если на одном VPS несколько независимых конфигураций, задайте каждой своё
 имя через `docker up --project <имя>`.
 
 ### Импорт с существующего VPS
 
+`starry docker discover bocchi ./cfg` показывает имена и ID контейнеров.
 `starry docker import bocchi ./cfg` читает контейнеры через SSH и показывает YAML.
-С `--write` он добавляет YAML в локальную конфигурацию и сообщает о конфликте
+С `--write --container legacy` он добавляет только выбранный контейнер в локальную конфигурацию и сообщает о конфликте
 с существующими значениями. Импорт переносит образы, команды, параметры запуска,
-окружение, опубликованные порты и обычные монтирования. Проверьте конфиг перед
-сохранением в Git: значения окружения могут содержать секреты. Сети и
+опубликованные порты и обычные монтирования. Переменные окружения опускаются.
+Проверьте параметры запуска на наличие секретов перед сохранением в Git. Сети и
 специальные параметры Docker требуют ручной настройки.
 
 Существующие именованные тома объявляются как `external`. Чтобы передать
 контейнер `legacy` одноимённому сервису, выполните
-`starry docker adopt bocchi legacy ./cfg`. Команда проверяет порты и тома,
-заранее загружает образ и на время передачи останавливает исходный контейнер.
-При ошибке запуска нового исходный контейнер запускается снова. Docker
-сохраняет исходный контейнер и после успешной передачи.
+`starry docker adopt bocchi legacy ./cfg`. Команда проверяет порты и тома
+и сохраняет текущий ID контейнера в локальном реестре VPS. Контейнер продолжает
+работать. Для такого проекта используйте `docker plan` и `docker apply`.
+Чтобы заменить принятый контейнер, укажите `--replace-adopted SERVICE` при
+планировании и применении. Прежний контейнер сохраняется после успешной замены.
+
+### Локальные бэкапы томов
+
+Остановите контейнеры, использующие том. Создайте копию, проверьте её и
+восстановите в новый том:
+
+```bash
+starry -c ./cfg backup bocchi run web-data
+starry -c ./cfg backup bocchi list
+starry -c ./cfg backup bocchi verify <ID>
+starry -c ./cfg backup bocchi restore <ID> web-data-restored
+```
+
+Архивы хранятся на VPS в `/var/lib/starry/backups`. Для базы данных
+копия требует штатной остановки сервиса. Онлайн-дамп и удалённое
+хранилище пока не реализованы.
 
 ### Агент Docker
+
+Отдельный системный агент принимает запросы на локальном Unix socket.
+`starry -c ./cfg agent deploy bocchi --agent-bin ./starry-agent` устанавливает
+Linux-бинарник для платформы VPS. `starry -c ./cfg agent remote-status bocchi`
+запрашивает состояние по SSH. Опция `--capabilities` показывает версию
+протокола и доступные операции.
 
 Запустите `starry docker install-agent bocchi ./cfg --interval 60` с машины,
 где лежит конфигурация. Команда передаёт на VPS только его Compose-файл и
@@ -143,9 +180,9 @@ starry docker up bocchi ./cfg
 и измените нужные поля. Копия независима от исходного дерева:
 
 ```bash
-starry -c ./cfg config copy services.bocchi.web services.bocchi.preview
-starry -c ./cfg config set services.bocchi.preview.ports '["8081:80"]'
-starry -c ./cfg config set services.bocchi.preview.volumes '[]'
+starry -c ./cfg config copy services.web services.preview
+starry -c ./cfg config set services.preview.ports '["8081:80"]'
+starry -c ./cfg config set services.preview.volumes '[]'
 ```
 
 ### WireGuard и входящий трафик
@@ -169,13 +206,15 @@ mesh:
     public_key: <публичный ключ app>
 ingress:
   edge:
+    bind: 198.51.100.10
     https:
       a.example.com: app.web
     tcp:
       8080: app.web
 ```
 
-В этом примере `services.app.web` содержит `mesh_port: {port: 8000, target: 80}`.
+В этом примере `services.web.x-starry` содержит `hosts: [app]` и
+`mesh_port: {port: 8000, target: 80}`.
 Compose публикует порт 8000 только на WireGuard-адресе. Контейнеры на узлах
 сети получают имя `web.app.starry` через записи в `/etc/hosts`. Если меняются
 имена или адреса, повторно примените Compose на узлах.

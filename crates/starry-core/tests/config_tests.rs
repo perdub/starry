@@ -161,14 +161,13 @@ hosts:
   app: {address: app.example.test, ssh: {login: deploy, key: key}}
   edge: {address: edge.example.test, ssh: {login: deploy, key: key}}
 services:
-  app:
-    web:
-      image: nginx:alpine
-      ports: ["8080:80"]
-      volumes: ["/srv/web:/usr/share/nginx/html:ro"]
-      configs: ["nginx"]
-  edge:
-    proxy: {image: caddy:alpine}
+  web:
+    image: nginx:alpine
+    x-starry: {hosts: [app]}
+    ports: ["8080:80"]
+    volumes: ["/srv/web:/usr/share/nginx/html:ro"]
+    configs: ["nginx"]
+  proxy: {image: caddy:alpine, x-starry: {hosts: [edge]}}
 configs:
   nginx: {content: 'proxy_set_header Host $host;'}
 volumes:

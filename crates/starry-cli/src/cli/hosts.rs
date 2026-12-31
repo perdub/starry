@@ -215,6 +215,7 @@ fn add_host(
     config_dir: &Path,
     non_interactive: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let master_key = starry_core::resolve_master_key(None)?;
     let tree = load_tree(config_dir)?;
     let existing = StarryConfig::from_value(&tree)?.hosts;
 
@@ -297,7 +298,7 @@ fn add_host(
         resolve_field(&SPEC_BOOTSTRAP_USER, args.user, false)?
     };
 
-    let final_host = if let Some(target_user) = bootstrap_user_name {
+    let mut final_host = if let Some(target_user) = bootstrap_user_name {
         let (priv_key, pub_key) = generate_ed25519_keypair(&format!("starry@{host_name}"))?;
         eprintln!(
             "Bootstrapping user `{target_user}` with sudo and SSH key on {}...",
@@ -323,6 +324,17 @@ fn add_host(
         initial_host
     };
 
+    if let Some(password) = &mut final_host.ssh.password {
+        *password = starry_core::encrypt_secret(
+            &master_key,
+            &format!("hosts.{host_name}.ssh.password"),
+            password,
+        )?;
+    }
+    if let Some(key) = &mut final_host.ssh.key {
+        *key =
+            starry_core::encrypt_secret(&master_key, &format!("hosts.{host_name}.ssh.key"), key)?;
+    }
     set_host(config_dir, &host_name, &final_host)?;
     println!(
         "OK: saved host `{host_name}` ({}@{}:{}, auth: {})",

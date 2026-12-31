@@ -22,7 +22,7 @@ pub struct StarryConfig {
     #[serde(default)]
     pub enc: BTreeMap<String, String>,
     #[serde(default)]
-    pub services: BTreeMap<String, BTreeMap<String, ServiceConfig>>,
+    pub services: BTreeMap<String, ServiceConfig>,
     #[serde(default)]
     pub volumes: Mapping,
     #[serde(default)]
@@ -34,10 +34,18 @@ pub struct StarryConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ServiceConfig {
     pub image: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mesh_port: Option<MeshPort>,
+    #[serde(rename = "x-starry")]
+    pub placement: Placement,
     #[serde(flatten)]
     pub options: Mapping,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Placement {
+    pub hosts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_port: Option<MeshPort>,
 }
 
 /// Configuration for one host.
@@ -145,10 +153,38 @@ impl HostConfig {
 }
 
 impl StarryConfig {
+    /// Resolve encrypted Compose values only for execution.
+    pub fn compose_for_runtime(&self, host: &str) -> Result<Value, StarryError> {
+        let mut compose = self.compose_for(host)?;
+        resolve_compose_secrets(&mut compose, &self.enc, &mut None)?;
+        Ok(compose)
+    }
+
     /// Parse and validate a typed configuration from the YAML tree.
     pub fn from_value(value: &Value) -> Result<Self, StarryError> {
-        let config: Self = serde_yaml_ng::from_value(value.clone())
+        let mut config: Self = serde_yaml_ng::from_value(value.clone())
             .map_err(|source| StarryError::Schema { source })?;
+        for (name, host) in &mut config.hosts {
+            for (field, value) in [
+                ("password", &mut host.ssh.password),
+                ("key", &mut host.ssh.key),
+            ] {
+                if let Some(secret) = value
+                    && crate::crypto::is_encrypted(secret)
+                {
+                    let master = crate::crypto::resolve_master_key(None)?;
+                    let aad = config
+                        .enc
+                        .iter()
+                        .find(|(_, envelope)| *envelope == secret)
+                        .map_or_else(
+                            || format!("hosts.{name}.ssh.{field}"),
+                            |(key, _)| format!("enc.{key}"),
+                        );
+                    *secret = crate::crypto::decrypt_secret(&master, &aad, secret)?;
+                }
+            }
+        }
         config.validate()?;
         Ok(config)
     }
@@ -158,21 +194,31 @@ impl StarryConfig {
         for (name, host) in &self.hosts {
             host.validate(name)?;
         }
-        for (host, services) in &self.services {
-            if !self.hosts.contains_key(host) {
+        for (name, spec) in &self.services {
+            if spec.image.trim().is_empty() || spec.placement.hosts.is_empty() {
                 return Err(StarryError::Validation(format!(
-                    "services.`{host}`: unknown host"
+                    "Service `{name}` requires an image and at least one x-starry.hosts entry"
                 )));
             }
-            for (name, service) in services {
-                if service.image.trim().is_empty() {
+            let mut seen = std::collections::BTreeSet::new();
+            for host in &spec.placement.hosts {
+                if !self.hosts.contains_key(host) || !seen.insert(host) {
                     return Err(StarryError::Validation(format!(
-                        "Service `{host}.{name}`: image cannot be empty"
+                        "Service `{name}` has an unknown or duplicate host `{host}`"
                     )));
                 }
             }
         }
         self.network.validate(self)
+    }
+
+    pub(crate) fn services_on<'a>(
+        &'a self,
+        host: &'a str,
+    ) -> impl Iterator<Item = (&'a String, &'a ServiceConfig)> {
+        self.services
+            .iter()
+            .filter(move |(_, spec)| spec.placement.hosts.iter().any(|entry| entry == host))
     }
 
     pub fn compose_for(&self, host: &str) -> Result<Value, StarryError> {
@@ -182,10 +228,10 @@ impl StarryConfig {
         let mut services = Mapping::new();
         let mut volumes = self.volumes.clone();
         let mut configs = self.configs.clone();
-        for (name, spec) in self.services.get(host).into_iter().flatten() {
+        for (name, spec) in self.services_on(host) {
             let mut service = spec.options.clone();
             service.insert("image".into(), spec.image.clone().into());
-            if let Some(port) = &spec.mesh_port {
+            if let Some(port) = &spec.placement.mesh_port {
                 let address = self
                     .network
                     .mesh
@@ -200,7 +246,14 @@ impl StarryConfig {
                 ports
                     .as_sequence_mut()
                     .ok_or_else(|| StarryError::Validation("ports must be a list".into()))?
-                    .push(format!("{address}:{}:{}", port.port, port.target).into());
+                    .push(
+                        format!(
+                            "{}:{}",
+                            std::net::SocketAddr::new(address, port.port),
+                            port.target
+                        )
+                        .into(),
+                    );
             }
             self.network.add_aliases(self, host, &mut service)?;
             services.insert(name.clone().into(), Value::Mapping(service));
@@ -237,6 +290,46 @@ impl StarryConfig {
         }
         Ok(Value::Mapping(compose))
     }
+}
+
+fn resolve_compose_secrets(
+    node: &mut Value,
+    secrets: &BTreeMap<String, String>,
+    master: &mut Option<[u8; 32]>,
+) -> Result<(), StarryError> {
+    match node {
+        Value::String(value) if crate::crypto::is_encrypted(value) => {
+            let (name, envelope) = secrets
+                .iter()
+                .find(|(_, envelope)| *envelope == value)
+                .ok_or_else(|| {
+                    StarryError::Validation(
+                        "Encrypted Compose values must reference an enc entry".into(),
+                    )
+                })?;
+            if master.is_none() {
+                *master = Some(crate::crypto::resolve_master_key(None)?);
+            }
+            *value = crate::crypto::decrypt_secret(
+                master.as_ref().expect("master key loaded"),
+                &format!("enc.{name}"),
+                envelope,
+            )?
+            .replace('$', "$$");
+        }
+        Value::Sequence(items) => {
+            for item in items {
+                resolve_compose_secrets(item, secrets, master)?;
+            }
+        }
+        Value::Mapping(entries) => {
+            for item in entries.values_mut() {
+                resolve_compose_secrets(item, secrets, master)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn retain_service_resources(services: &Mapping, field: &str, resources: &mut Mapping) {

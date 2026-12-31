@@ -28,6 +28,13 @@ pub struct AgentArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum AgentAction {
+    /// Query the deployed agent through SSH
+    RemoteStatus {
+        host: String,
+        /// Report protocol capabilities instead of host status
+        #[arg(long)]
+        capabilities: bool,
+    },
     /// Show whether the starry-agent binary is embedded in this CLI
     Info,
 
@@ -76,6 +83,27 @@ pub enum AgentFormat {
 
 pub fn run(args: AgentArgs, ctx: &CliContext) -> Result<(), Box<dyn std::error::Error>> {
     match args.action {
+        AgentAction::RemoteStatus { host, capabilities } => {
+            let config = StarryConfig::from_value(&load_tree(&ctx.config_dir)?)?;
+            let target = config
+                .hosts
+                .get(&host)
+                .ok_or_else(|| StarryError::KeyNotFound(format!("hosts.{host}")))?;
+            let operation = if capabilities {
+                "capabilities"
+            } else {
+                "status"
+            };
+            let command = super::docker::privileged_script(
+                "exec /usr/local/bin/starry-agent request \"$1\"",
+                &[operation],
+            );
+            print!(
+                "{}",
+                run_ssh(&with_key_contents(target, &ctx.config_dir)?, &command)?
+            );
+            Ok(())
+        }
         AgentAction::Info => {
             if has_embedded_agent() {
                 println!(
@@ -147,6 +175,15 @@ fn deploy_agent(
     remote_path: &str,
     no_service: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if !remote_path.starts_with('/')
+        || !remote_path
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.'))
+    {
+        return Err(
+            "Agent path must be an absolute path without whitespace or shell characters".into(),
+        );
+    }
     let owned_bytes;
     let bytes: &[u8] = if let Some(path) = agent_bin {
         owned_bytes = fs::read(&path).map_err(|source| StarryError::Io { path, source })?;
@@ -175,38 +212,123 @@ fn deploy_agent(
         )));
     };
 
+    let mut verified = Vec::with_capacity(targets.len());
     for (name, host) in targets {
+        let host = with_key_contents(host, &ctx.config_dir)?;
+        let platform = run_ssh(&host, "uname -s; uname -m")?;
+        let mut lines = platform.lines();
+        let os = lines.next().unwrap_or_default().trim();
+        let arch = lines.next().unwrap_or_default().trim();
+        let expected_machine: u16 = match (os, arch) {
+            ("Linux", "x86_64") => 62,
+            ("Linux", "aarch64") | ("Linux", "arm64") => 183,
+            _ => {
+                return Err(
+                    format!("Unsupported agent platform for host `{name}`: {os} {arch}").into(),
+                );
+            }
+        };
+        if bytes.len() < 20
+            || &bytes[..4] != b"\x7fELF"
+            || bytes[4] != 2
+            || bytes[5] != 1
+            || u16::from_le_bytes([bytes[18], bytes[19]]) != expected_machine
+        {
+            return Err(format!(
+                "Agent binary is not a compatible Linux {arch} ELF for host `{name}`"
+            )
+            .into());
+        }
+        verified.push((name, host));
+    }
+
+    for (name, host) in &verified {
         eprintln!(
             "Deploying starry-agent ({} bytes) to `{name}` ({}) -> {remote_path}...",
             bytes.len(),
             host.address
         );
-        upload_bytes(host, remote_path, bytes, "755")?;
-
-        if !no_service {
-            let sudo = if host.ssh.login == "root" {
-                ""
-            } else {
-                "sudo -n "
-            };
+        if no_service {
+            upload_bytes(host, remote_path, bytes, "755")?;
+        } else {
+            let nonce = tempfile::NamedTempFile::new()?;
+            let nonce = nonce
+                .path()
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("Could not allocate an agent staging name")?;
+            let staged = format!("{remote_path}.{nonce}");
             let unit = format!(
-                "[Unit]\nDescription=Starry Agent\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart={remote_path} run --interval 15\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n"
+                "[Unit]\nDescription=Starry Agent\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nRuntimeDirectory=starry\nRuntimeDirectoryMode=0700\nExecStart={remote_path} serve\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n"
             );
-            upload_bytes(
-                host,
-                "/etc/systemd/system/starry-agent.service",
-                unit.as_bytes(),
-                "644",
-            )?;
-            let enable_cmd = format!(
-                "if command -v systemctl >/dev/null 2>&1; then \
-                   {sudo}systemctl daemon-reload && {sudo}systemctl enable --now starry-agent.service; \
-                 fi"
-            );
-            run_ssh(host, &enable_cmd)?;
+            upload_bytes(host, &staged, bytes, "755")?;
+            let install =
+                super::docker::privileged_script(INSTALL_SERVICE, &[remote_path, &staged, &unit]);
+            run_ssh(host, &install)?;
         }
         println!("OK: starry-agent installed on `{name}`");
     }
 
     Ok(())
 }
+
+fn with_key_contents(
+    host: &HostConfig,
+    config_dir: &std::path::Path,
+) -> Result<HostConfig, StarryError> {
+    let mut resolved = host.clone();
+    if let Some(key) = &mut resolved.ssh.key
+        && !key.contains("-----BEGIN ")
+    {
+        let path = config_dir.join(&*key);
+        *key = fs::read_to_string(&path).map_err(|source| StarryError::Io { path, source })?;
+    }
+    Ok(resolved)
+}
+
+const INSTALL_SERVICE: &str = r#"
+set -eu
+target=$1 staged=$2 unit_text=$3
+unit=/etc/systemd/system/starry-agent.service
+exec 9>/run/starry-agent-deploy.lock
+flock -n 9 || { rm -f -- "$staged"; echo "Agent deployment is already running" >&2; exit 1; }
+work=$(mktemp -d)
+changed=no
+cleanup() {
+    result=$?
+    trap - EXIT
+    if [ "$result" -ne 0 ] && [ "$changed" = yes ]; then
+        if [ -e "$target.previous" ]; then mv -f -- "$target.previous" "$target"; else rm -f -- "$target"; fi
+        if [ -e "$work/unit.previous" ]; then
+            install -m 644 "$work/unit.previous" "$unit"
+            systemctl daemon-reload
+            systemctl restart starry-agent.service
+        else
+            systemctl stop starry-agent.service || :
+            rm -f -- "$unit"
+            systemctl daemon-reload
+        fi
+    fi
+    rm -f -- "$work/unit.previous" "$staged"
+    rmdir -- "$work"
+    exit "$result"
+}
+trap cleanup EXIT
+trap "exit 1" HUP INT TERM
+command -v systemctl >/dev/null
+"$staged" --version >/dev/null
+if [ -e "$unit" ]; then cp -- "$unit" "$work/unit.previous"; fi
+if [ -e "$target" ]; then cp -- "$target" "$target.previous"; else rm -f -- "$target.previous"; fi
+changed=yes
+mv -f -- "$staged" "$target"
+printf "%s" "$unit_text" > "$unit"
+systemctl daemon-reload
+systemctl restart starry-agent.service
+attempt=0
+until "$target" request capabilities; do
+    attempt=$((attempt + 1))
+    [ "$attempt" -lt 5 ] || exit 1
+    sleep 1
+done
+systemctl enable starry-agent.service
+"#;
