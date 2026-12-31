@@ -209,7 +209,7 @@ impl Network {
                 services,
                 files,
                 "starry-tcp",
-                "haproxy:3",
+                "haproxy:3.2-alpine",
                 "/usr/local/etc/haproxy/haproxy.cfg",
                 haproxy,
             )?;
