@@ -151,6 +151,10 @@ token=$("$starry" docker plan app "$config" --project adopted-fixture | awk '/^p
 "$starry" docker apply app "$config" --project adopted-fixture --expect-plan "$token"
 [[ $(guest 22222 'docker inspect --format "{{.Id}} {{.State.StartedAt}}" legacy') == "$legacy_before" ]]
 [[ $(guest 22222 'docker exec legacy cat /var/cache/nginx/starry-test') == retained ]]
+guest 22222 'docker stop legacy' >/dev/null
+token=$("$starry" docker plan app "$config" --project adopted-fixture | awk '/^plan / { print $2 }')
+"$starry" docker apply app "$config" --project adopted-fixture --expect-plan "$token"
+[[ $(guest 22222 'docker inspect --format "{{.Id}} {{.State.Status}}" legacy') == "${legacy_before%% *} running" ]]
 "$starry" -c "$config" config rm services.legacy
 
 echo "Testing local backup and restore to a new volume"
@@ -290,6 +294,15 @@ bash scripts/apply-revision.sh "$starry" "$config" HEAD app starry
 
 echo "Testing explicit replacement of the adopted container"
 "$starry" docker import app "$config" --write --container legacy
+"$starry" -c "$config" config set services.legacy.healthcheck '{test: [CMD, "false"], interval: 1s, retries: 1}'
+token=$("$starry" docker plan app "$config" --project adopted-fixture --replace-adopted legacy | awk '/^plan / { print $2 }')
+if "$starry" docker apply app "$config" --project adopted-fixture --replace-adopted legacy --expect-plan "$token"; then
+    echo "Replacement with a failing health check unexpectedly succeeded" >&2
+    exit 1
+fi
+[[ $(guest 22222 'docker inspect --format "{{.Id}} {{.State.Status}}" legacy') == "${legacy_before%% *} running" ]]
+[[ $(guest 22222 'docker exec legacy cat /var/cache/nginx/starry-test') == retained ]]
+"$starry" -c "$config" config rm services.legacy.healthcheck
 token=$("$starry" docker plan app "$config" --project adopted-fixture --replace-adopted legacy | awk '/^plan / { print $2 }')
 "$starry" docker apply app "$config" --project adopted-fixture --replace-adopted legacy --expect-plan "$token"
 [[ $(guest 22222 'docker inspect --format "{{.State.Status}}" legacy') == exited ]]
