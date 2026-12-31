@@ -8,16 +8,16 @@ use crate::error::StarryError;
 
 const ROOT_FILENAMES: &[&str] = &["starry", "starry.yml", "starry.yaml"];
 
-/// Загружает директорию как единое YAML-дерево конфигурации.
+/// Load a directory as one YAML configuration tree.
 ///
-/// Правила монтирования:
-/// - В корневой директории должен лежать файл `starry` (или `starry.yml` / `starry.yaml`) с базовым YAML-словарём.
-/// - Поддиректории рекурсивно монтируются как вложенные YAML-словари под именем папки.
-/// - Файлы `*.yml` и `*.yaml` парсятся как YAML и монтируются под именем файла без расширения
-///   (если ключ уже существует и оба значения — словари, выполняется глубокое слияние).
-/// - Остальные файлы (например `hosts`, `nginx.conf`) читаются как UTF-8 текст и монтируются
-///   как строковый блок под полным именем файла.
-/// - Скрытые файлы и директории (начинающиеся с `.`) игнорируются.
+/// Directory merge rules:
+/// - The root needs a base YAML mapping in `starry`, `starry.yml`, or `starry.yaml`.
+/// - Subdirectories become nested mappings under their directory names.
+/// - YAML files are mounted under their stems.
+///   If a key already exists and both values are mappings, merge them recursively.
+/// - Other files, such as `nginx.conf`, are read as UTF-8 text
+///   and mounted under their full filenames.
+/// - Hidden files and directories starting with a dot are ignored.
 pub fn load_tree(root: impl AsRef<Path>) -> Result<Value, StarryError> {
     let root = root.as_ref();
     if !root.is_dir() {
@@ -32,7 +32,47 @@ pub fn load_tree(root: impl AsRef<Path>) -> Result<Value, StarryError> {
     Ok(Value::Mapping(base_map))
 }
 
-/// Получает значение по составному ключу, разделённому точками (например `nodes.bocchi.host` или `hosts`).
+/// Validate a conflict-free overlay against the effective tree, then save it in the root file.
+pub fn add_overlay(
+    root: &Path,
+    overlay: &Mapping,
+    validate: impl FnOnce(&Value) -> Result<(), StarryError>,
+) -> Result<(), StarryError> {
+    let path = find_root_file(root)?;
+    let mut effective = load_tree(root)?;
+    let incoming = Value::Mapping(overlay.clone());
+    check_overlay(&effective, &incoming, "")?;
+    deep_merge(&mut effective, incoming.clone(), "", &path)?;
+    validate(&effective)?;
+    let mut document = Value::Mapping(parse_root_file(&path)?);
+    deep_merge(&mut document, incoming, "", &path)?;
+    write_yaml_mapping(&path, document.as_mapping().expect("root is a mapping"))
+}
+
+fn check_overlay(current: &Value, incoming: &Value, path: &str) -> Result<(), StarryError> {
+    if current == incoming {
+        return Ok(());
+    }
+    if let (Some(left), Some(right)) = (current.as_mapping(), incoming.as_mapping()) {
+        for (key, value) in right {
+            if let Some(existing) = left.get(key) {
+                let key = key.as_str().unwrap_or("<non-string key>");
+                let next = if path.is_empty() {
+                    key.to_owned()
+                } else {
+                    format!("{path}.{key}")
+                };
+                check_overlay(existing, value, &next)?;
+            }
+        }
+        return Ok(());
+    }
+    Err(StarryError::Validation(format!(
+        "Import conflicts with existing key `{path}`"
+    )))
+}
+
+/// Read a value by a dot-separated key such as `hosts.bocchi.address`.
 pub fn get_path<'a>(root: &'a Value, dotted_path: &str) -> Option<&'a Value> {
     let mut current = root;
     for segment in dotted_path.split('.').filter(|s| !s.is_empty()) {
@@ -46,15 +86,15 @@ pub fn get_path<'a>(root: &'a Value, dotted_path: &str) -> Option<&'a Value> {
     Some(current)
 }
 
-/// Записывает значение в конфигурационное дерево по ключу, разделённому точками.
+/// Write a value at a dot-separated key.
 ///
-/// Логика выбора целевого файла:
-/// - Если путь точно соответствует отдельному текстовому файлу (например `hosts` или `hosts/ryo/ssh/key`),
-///   перезаписывается этот файл.
-/// - Если путь проходит через отдельный `*.yml` / `*.yaml` файл (например `hosts/ryo.yml`),
-///   обновляется нужный ключ внутри него.
-/// - Если для сегмента существует директория, спускаемся в неё; при отсутствии подходящего файла
-///   запись идёт в родительский YAML-файл (по умолчанию — корневой `starry`).
+/// The destination is chosen in this order:
+/// - An exact match on a mounted text file, such as `hosts/ryo/ssh/key`,
+///   overwrites that file.
+/// - If the key passes through a YAML file, such as `hosts/ryo.yml`,
+///   update the corresponding key inside that file.
+/// - Search matching directories for a destination file.
+///   If no file matches, update the root configuration.
 pub fn set_value(
     root: impl AsRef<Path>,
     dotted_path: &str,
@@ -68,7 +108,7 @@ pub fn set_value(
     let segments = split_key(dotted_path)?;
     let root_file = find_root_file(root)?;
 
-    // Сначала проверяем, соответствует ли путь отдельному файлу или папке внутри root.
+    // Resolve the target against mounted files first.
     if let Some(target) = resolve_file_target(root, &segments, Some(&root_file))? {
         match target {
             FileTarget::TextFile(path) => {
@@ -110,14 +150,14 @@ pub fn set_value(
         }
     }
 
-    // Иначе обновляем корневой файл `starry`.
+    // Fall back to the root configuration file.
     let mut base_map = parse_root_file(&root_file)?;
     set_in_mapping(&mut base_map, &segments, value, &root_file)?;
     write_yaml_mapping(&root_file, &base_map)?;
     Ok(())
 }
 
-/// Удаляет ключ (или отдельный смонтированный файл) из конфигурационного дерева.
+/// Remove a key or a mounted file from the configuration tree.
 pub fn remove_value(root: impl AsRef<Path>, dotted_path: &str) -> Result<(), StarryError> {
     let root = root.as_ref();
     if !root.is_dir() {
@@ -156,7 +196,7 @@ pub fn remove_value(root: impl AsRef<Path>, dotted_path: &str) -> Result<(), Sta
         }
     }
 
-    // Если ключ мог также присутствовать в корневом файле `starry` — удаляем его и оттуда.
+    // Remove the key from the root configuration as well.
     let mut base_map = parse_root_file(&root_file)?;
     if remove_from_mapping(&mut base_map, &segments) {
         write_yaml_mapping(&root_file, &base_map)?;
@@ -182,9 +222,7 @@ fn split_key(dotted_path: &str) -> Result<Vec<String>, StarryError> {
         .map(ToString::to_string)
         .collect();
     if segments.is_empty() {
-        return Err(StarryError::Validation(
-            "ключ не может быть пустым".to_string(),
-        ));
+        return Err(StarryError::Validation("Key cannot be empty".to_string()));
     }
     Ok(segments)
 }
@@ -201,7 +239,7 @@ fn resolve_file_target(
     let head = &segments[0];
     let rest = &segments[1..];
 
-    // 1. Точное совпадение с обычным файлом (например `hosts` или `hosts/ryo/ssh/key`).
+    // Look for an exact match on a plain text file.
     let exact_path = dir.join(head);
     if exact_path.is_file()
         && skip_root_file != Some(exact_path.as_path())
@@ -213,11 +251,11 @@ fn resolve_file_target(
         return Err(StarryError::Conflict {
             path: exact_path,
             key: head.clone(),
-            reason: "это текстовый файл, внутрь него нельзя записать вложенный ключ".to_string(),
+            reason: "Cannot write a nested key into a text file".to_string(),
         });
     }
 
-    // 2. Если есть поддиректория с именем `head` — сначала ищем глубже в ней.
+    // Search a matching subdirectory before YAML files.
     if exact_path.is_dir()
         && !rest.is_empty()
         && let Some(found) = resolve_file_target(&exact_path, rest, None)?
@@ -225,7 +263,7 @@ fn resolve_file_target(
         return Ok(Some(found));
     }
 
-    // 3. Проверяем `<head>.yml` и `<head>.yaml`.
+    // Check `<head>.yml` and `<head>.yaml`.
     for ext in ["yml", "yaml"] {
         let yaml_path = dir.join(format!("{head}.{ext}"));
         if yaml_path.is_file() && skip_root_file != Some(yaml_path.as_path()) {
@@ -261,7 +299,7 @@ fn set_in_mapping(
             path: source_path.to_path_buf(),
             key: segments[0].clone(),
             reason: format!(
-                "ожидался словарь для вложенного ключа, но найдено значение типа {}",
+                "Expected a mapping for the nested key, found {}",
                 value_type_name(other)
             ),
         }),
@@ -305,7 +343,7 @@ fn read_yaml_mapping(path: &Path) -> Result<Mapping, StarryError> {
                 .and_then(|s| s.to_str())
                 .unwrap_or_default()
                 .to_string(),
-            reason: "YAML-файл должен содержать словарь (mapping)".to_string(),
+            reason: "YAML file must contain a mapping".to_string(),
         }),
     }
 }
@@ -370,7 +408,7 @@ fn find_root_file(root: &Path) -> Result<PathBuf, StarryError> {
             path: root.to_path_buf(),
             key: "starry".to_string(),
             reason: format!(
-                "найдено несколько корневых файлов: {}",
+                "Multiple root configuration files found: {}",
                 found
                     .iter()
                     .filter_map(|p| p.file_name().and_then(|n| n.to_str()))
@@ -422,7 +460,7 @@ fn load_dir_into(
         entries.push(entry.path());
     }
 
-    // Детерминированный порядок обхода независимо от ФС.
+    // Traverse files in a stable order across filesystems.
     entries.sort();
 
     for path in entries {
@@ -437,7 +475,7 @@ fn load_dir_into(
             .and_then(|n| n.to_str())
             .ok_or_else(|| StarryError::InvalidName(path.clone()))?;
 
-        // Игнорируем скрытые файлы и папки (.git, .starry и т. п.).
+        // Ignore hidden files and directories.
         if file_name.starts_with('.') {
             continue;
         }
@@ -532,7 +570,7 @@ fn deep_merge(
             path: source_path.to_path_buf(),
             key: key_path.to_string(),
             reason: format!(
-                "несовместимое пересечение узлов (существующий тип: {}, новый файл нельзя объединить как словарь)",
+                "Cannot merge a mapping into an existing value of type {}",
                 value_type_name(existing_val)
             ),
         }),

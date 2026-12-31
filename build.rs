@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 
 fn main() {
-    // Пересобираем, если изменился HEAD или ссылка текущей ветки.
+    // Rebuild when HEAD or the current branch reference changes.
     let git_dir = Path::new(".git");
     if git_dir.exists() {
         println!("cargo:rerun-if-changed=.git/HEAD");

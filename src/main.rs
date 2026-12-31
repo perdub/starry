@@ -11,7 +11,7 @@ fn main() -> ExitCode {
     match cli::dispatch(parsed) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("Ошибка: {err}");
+            eprintln!("Error: {err}");
             ExitCode::FAILURE
         }
     }

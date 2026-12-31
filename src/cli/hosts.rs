@@ -6,9 +6,9 @@ use starry::{HostConfig, SshConfig, StarryConfig, StarryError, load_tree, remove
 
 #[derive(Debug, Args)]
 #[command(
-    about = "Управление хостами и параметрами SSH",
+    about = "Manage hosts and SSH settings",
     after_help = "\
-Примеры:
+Examples:
   starry hosts ls ./cfg
   starry hosts add bocchi --address 198.51.100.10 --login root --port 22 --password secret ./cfg
   starry hosts add nijika --address 198.51.100.11 --login admin --key-file ~/.ssh/id_ed25519 ./cfg
@@ -18,31 +18,31 @@ pub struct HostsArgs {
     #[command(subcommand)]
     pub action: Option<HostsAction>,
 
-    /// Путь к директории с конфигурацией (используется, если подкоманда не указана)
+    /// Configuration directory to list hosts from when no subcommand is given
     #[arg(default_value = ".")]
     pub path: PathBuf,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum HostsAction {
-    /// Вывести список хостов (без раскрытия паролей и ключей)
+    /// List hosts without displaying credentials
     #[command(visible_alias = "list")]
     Ls {
-        /// Путь к директории с конфигурацией (по умолчанию текущая)
+        /// Configuration directory (defaults to the current directory)
         #[arg(default_value = ".")]
         path: PathBuf,
     },
 
-    /// Добавить или обновить хост в конфигурации
+    /// Add or update a host
     Add(HostAddArgs),
 
-    /// Удалить хост из конфигурации
+    /// Remove a host
     #[command(visible_alias = "delete")]
     Rm {
-        /// Имя хоста
+        /// Host name
         name: String,
 
-        /// Путь к директории с конфигурацией (по умолчанию текущая)
+        /// Configuration directory (defaults to the current directory)
         #[arg(default_value = ".")]
         path: PathBuf,
     },
@@ -50,34 +50,34 @@ pub enum HostsAction {
 
 #[derive(Debug, Args)]
 pub struct HostAddArgs {
-    /// Имя хоста
+    /// Host name
     pub name: String,
 
-    /// IP-адрес или доменное имя
+    /// IP address or DNS name
     #[arg(long)]
     pub address: String,
 
-    /// Имя пользователя SSH
+    /// SSH username
     #[arg(long)]
     pub login: String,
 
-    /// Порт SSH (по умолчанию 22)
+    /// SSH port (defaults to 22)
     #[arg(long, default_value_t = 22)]
     pub port: u16,
 
-    /// Пароль SSH
+    /// SSH password
     #[arg(long, conflicts_with_all = ["key", "key_file"])]
     pub password: Option<String>,
 
-    /// Содержимое приватного SSH-ключа
+    /// SSH private key contents or path
     #[arg(long, conflicts_with_all = ["password", "key_file"])]
     pub key: Option<String>,
 
-    /// Путь к файлу с приватным SSH-ключом
+    /// Read SSH private key contents from a file
     #[arg(long, conflicts_with_all = ["password", "key"])]
     pub key_file: Option<PathBuf>,
 
-    /// Путь к директории с конфигурацией (по умолчанию текущая)
+    /// Configuration directory (defaults to the current directory)
     #[arg(default_value = ".")]
     pub path: PathBuf,
 }
@@ -89,7 +89,7 @@ pub fn run(args: HostsArgs) -> Result<(), Box<dyn std::error::Error>> {
         Some(HostsAction::Add(add_args)) => add_host(add_args),
         Some(HostsAction::Rm { name, path }) => {
             remove_host(&path, &name)?;
-            println!("OK: хост `{name}` удалён");
+            println!("Removed host `{name}`");
             Ok(())
         }
     }
@@ -99,7 +99,7 @@ fn list_hosts(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let tree = load_tree(path)?;
     let config = StarryConfig::from_value(&tree)?;
     if config.hosts.is_empty() {
-        println!("Хосты не заданы.");
+        println!("No hosts configured.");
     } else {
         for (name, host) in &config.hosts {
             println!(
@@ -135,7 +135,7 @@ fn add_host(args: HostAddArgs) -> Result<(), Box<dyn std::error::Error>> {
 
     set_host(&args.path, &args.name, &host)?;
     println!(
-        "OK: хост `{}` сохранён ({}@{}:{}, auth: {})",
+        "Saved host `{}` ({}@{}:{}, auth: {})",
         args.name,
         host.ssh.login,
         host.address,

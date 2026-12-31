@@ -20,7 +20,7 @@ fn help_works_for_root_and_groups() {
         assert!(out.status.success(), "failed for args {args:?}");
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
-            stdout.contains("Usage:") || stdout.contains("Примеры:"),
+            stdout.contains("Usage:") || stdout.contains("Examples:"),
             "unexpected help output for {args:?}: {stdout}"
         );
     }
@@ -57,7 +57,7 @@ fn cli_end_to_end_config_and_hosts_flow() {
     );
     assert!(String::from_utf8_lossy(&out.stderr).contains("starry version "));
 
-    // hosts ls (и без подкоманды)
+    // List hosts with and without an explicit subcommand.
     let out = bin().args(["hosts", "ls", p]).output().unwrap();
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -80,7 +80,7 @@ fn cli_end_to_end_config_and_hosts_flow() {
 
     let out = bin().args(["config", "validate", p]).output().unwrap();
     assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("хостов: 1"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("hosts: 1"));
 
     // hosts rm
     let out = bin().args(["hosts", "rm", "bocchi", p]).output().unwrap();
@@ -88,5 +88,5 @@ fn cli_end_to_end_config_and_hosts_flow() {
 
     let out = bin().args(["hosts", p]).output().unwrap();
     assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("Хосты не заданы."));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("No hosts configured."));
 }

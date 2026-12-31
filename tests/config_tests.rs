@@ -153,3 +153,43 @@ fn rejects_host_with_empty_address_or_login() {
         StarryError::Validation(_)
     ));
 }
+#[test]
+fn compose_contains_only_services_for_selected_host() {
+    let tree = serde_yaml_ng::from_str(
+        r#"
+hosts:
+  app: {address: app.example.test, ssh: {login: deploy, key: key}}
+  edge: {address: edge.example.test, ssh: {login: deploy, key: key}}
+services:
+  app:
+    web:
+      image: nginx:alpine
+      ports: ["8080:80"]
+      volumes: ["/srv/web:/usr/share/nginx/html:ro"]
+      configs: ["nginx"]
+  edge:
+    proxy: {image: caddy:alpine}
+configs:
+  nginx: {content: 'proxy_set_header Host $host;'}
+volumes:
+  other-host-volume: {external: true}
+"#,
+    )
+    .unwrap();
+    let config = starry::StarryConfig::from_value(&tree).unwrap();
+    let compose = config.compose_for("app").unwrap();
+    assert_eq!(
+        compose["services"]["web"]["image"].as_str(),
+        Some("nginx:alpine")
+    );
+    assert_eq!(
+        compose["services"]["web"]["volumes"][0].as_str(),
+        Some("/srv/web:/usr/share/nginx/html:ro")
+    );
+    assert!(compose["services"].get("proxy").is_none());
+    assert!(compose.get("volumes").is_none());
+    assert_eq!(
+        compose["configs"]["nginx"]["content"].as_str(),
+        Some("proxy_set_header Host $$host;")
+    );
+}

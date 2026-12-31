@@ -1,5 +1,7 @@
 pub mod config;
+pub mod docker;
 pub mod hosts;
+pub mod network;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_yaml_ng::Value;
@@ -19,16 +21,16 @@ pub const BUILD_VERSION: &str = concat!(
 #[command(
     name = "starry",
     version = BUILD_VERSION,
-    about = "Starry — CLI для работы с YAML-деревом конфигурации и хостами",
+    about = "Starry manages hosts and YAML configuration trees",
     after_help = "\
-Примеры:
+Examples:
   starry config show ./cfg
   starry config validate ./cfg
   starry config set hosts.ryo.ssh.port 2222 ./cfg
   starry hosts ls ./cfg
   starry hosts add bocchi --address 198.51.100.10 --login root --password secret ./cfg
 
-Подробнее о группе команд: starry help <группа>"
+For command details, run starry help <group>"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -37,11 +39,15 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Работа с YAML-деревом конфигурации (show, get, set, rm, validate)
+    /// Manage the YAML configuration tree
     Config(config::ConfigArgs),
 
-    /// Управление хостами и SSH-параметрами (ls, add, rm)
+    /// Manage hosts and SSH settings
     Hosts(hosts::HostsArgs),
+    /// Manage Docker services on a host
+    Docker(docker::DockerArgs),
+    /// Configure the WireGuard mesh
+    Network(network::NetworkArgs),
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -54,6 +60,8 @@ pub fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Commands::Config(args) => config::run(args),
         Commands::Hosts(args) => hosts::run(args),
+        Commands::Docker(args) => docker::run(args),
+        Commands::Network(args) => network::run(args),
     }
 }
 

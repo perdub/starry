@@ -2,9 +2,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use serde_yaml_ng::Value;
+use serde_yaml_ng::{Mapping, Value};
 
 use crate::error::StarryError;
+use crate::network::{MeshPort, Network};
 use crate::tree::{remove_value, set_value};
 
 const DEFAULT_SSH_PORT: u16 = 22;
@@ -13,76 +14,93 @@ fn default_ssh_port() -> u16 {
     DEFAULT_SSH_PORT
 }
 
-/// Типизированная конфигурация Starry поверх загруженного YAML-дерева.
+/// Typed Starry configuration loaded from a YAML tree.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StarryConfig {
     #[serde(default)]
     pub hosts: BTreeMap<String, HostConfig>,
+    #[serde(default)]
+    pub services: BTreeMap<String, BTreeMap<String, ServiceConfig>>,
+    #[serde(default)]
+    pub volumes: Mapping,
+    #[serde(default)]
+    pub configs: Mapping,
+    #[serde(default)]
+    pub network: Network,
 }
 
-/// Описание одного хоста.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServiceConfig {
+    pub image: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_port: Option<MeshPort>,
+    #[serde(flatten)]
+    pub options: Mapping,
+}
+
+/// Configuration for one host.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HostConfig {
-    /// IP-адрес или доменное имя хоста.
+    /// Host IP address or DNS name.
     pub address: String,
-    /// Настройки SSH-подключения.
+    /// SSH connection settings.
     pub ssh: SshConfig,
 }
 
-/// Параметры SSH-подключения к хосту.
+/// SSH settings for a host.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SshConfig {
-    /// Имя пользователя SSH.
+    /// SSH username.
     pub login: String,
-    /// Порт SSH (по умолчанию 22).
+    /// SSH port (defaults to 22).
     #[serde(default = "default_ssh_port")]
     pub port: u16,
-    /// Пароль для входа (взаимоисключающе с `key`).
+    /// Login password, mutually exclusive with `key`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
-    /// Приватный ключ (содержимое или путь к файлу; взаимоисключающе с `password`).
+    /// Private key contents or path, mutually exclusive with `password`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
 }
 
 impl SshConfig {
-    /// Возвращает человекочитаемое описание метода аутентификации (без раскрытия секрета).
+    /// Describe the authentication method without exposing credentials.
     pub fn auth_kind(&self) -> &'static str {
         match (&self.password, &self.key) {
             (Some(_), None) => "password",
             (None, Some(_)) => "key",
-            (Some(_), Some(_)) => "password+key (конфликт)",
+            (Some(_), Some(_)) => "password+key (conflict)",
             (None, None) => "none",
         }
     }
 }
 
 impl HostConfig {
-    /// Проверяет корректность одного хоста.
+    /// Validate a host.
     pub fn validate(&self, name: &str) -> Result<(), StarryError> {
         if name.trim().is_empty() {
             return Err(StarryError::Validation(
-                "имя хоста не может быть пустым".to_string(),
+                "Host name cannot be empty".to_string(),
             ));
         }
         if name.contains('.') {
             return Err(StarryError::Validation(format!(
-                "имя хоста `{name}` не должно содержать точку"
+                "Host name `{name}` cannot contain a dot"
             )));
         }
         if self.address.trim().is_empty() {
             return Err(StarryError::Validation(format!(
-                "хост `{name}`: поле `address` не может быть пустым"
+                "Host `{name}`: `address` cannot be empty"
             )));
         }
         if self.ssh.login.trim().is_empty() {
             return Err(StarryError::Validation(format!(
-                "хост `{name}`: поле `ssh.login` не может быть пустым"
+                "Host `{name}`: `ssh.login` cannot be empty"
             )));
         }
         if self.ssh.port == 0 {
             return Err(StarryError::Validation(format!(
-                "хост `{name}`: поле `ssh.port` должно быть в диапазоне 1..=65535"
+                "Host `{name}`: `ssh.port` must be between 1 and 65535"
             )));
         }
 
@@ -91,10 +109,10 @@ impl HostConfig {
 
         match (has_password, has_key) {
             (false, false) => Err(StarryError::Validation(format!(
-                "хост `{name}`: нужно указать либо `ssh.password`, либо `ssh.key`"
+                "Host `{name}`: specify `ssh.password` or `ssh.key`"
             ))),
             (true, true) => Err(StarryError::Validation(format!(
-                "хост `{name}`: укажите либо `ssh.password`, либо `ssh.key`, но не оба сразу"
+                "Host `{name}`: specify only one of `ssh.password` and `ssh.key`"
             ))),
             (true, false) => {
                 if self
@@ -104,7 +122,7 @@ impl HostConfig {
                     .is_some_and(|p| p.trim().is_empty())
                 {
                     return Err(StarryError::Validation(format!(
-                        "хост `{name}`: поле `ssh.password` не может быть пустым"
+                        "Host `{name}`: `ssh.password` cannot be empty"
                     )));
                 }
                 Ok(())
@@ -112,7 +130,7 @@ impl HostConfig {
             (false, true) => {
                 if self.ssh.key.as_deref().is_some_and(|k| k.trim().is_empty()) {
                     return Err(StarryError::Validation(format!(
-                        "хост `{name}`: поле `ssh.key` не может быть пустым"
+                        "Host `{name}`: `ssh.key` cannot be empty"
                     )));
                 }
                 Ok(())
@@ -122,7 +140,7 @@ impl HostConfig {
 }
 
 impl StarryConfig {
-    /// Парсит и валидирует типизированную конфигурацию из YAML-дерева.
+    /// Parse and validate a typed configuration from the YAML tree.
     pub fn from_value(value: &Value) -> Result<Self, StarryError> {
         let config: Self = serde_yaml_ng::from_value(value.clone())
             .map_err(|source| StarryError::Schema { source })?;
@@ -130,27 +148,126 @@ impl StarryConfig {
         Ok(config)
     }
 
-    /// Проверяет корректность всех хостов и их SSH-настроек.
+    /// Validate hosts, services, and network settings.
     pub fn validate(&self) -> Result<(), StarryError> {
         for (name, host) in &self.hosts {
             host.validate(name)?;
         }
-        Ok(())
+        for (host, services) in &self.services {
+            if !self.hosts.contains_key(host) {
+                return Err(StarryError::Validation(format!(
+                    "services.`{host}`: unknown host"
+                )));
+            }
+            for (name, service) in services {
+                if service.image.trim().is_empty() {
+                    return Err(StarryError::Validation(format!(
+                        "Service `{host}.{name}`: image cannot be empty"
+                    )));
+                }
+            }
+        }
+        self.network.validate(self)
+    }
+
+    pub fn compose_for(&self, host: &str) -> Result<Value, StarryError> {
+        if !self.hosts.contains_key(host) {
+            return Err(StarryError::Validation(format!("Unknown host `{host}`")));
+        }
+        let mut services = Mapping::new();
+        let mut volumes = self.volumes.clone();
+        let mut configs = self.configs.clone();
+        for (name, spec) in self.services.get(host).into_iter().flatten() {
+            let mut service = spec.options.clone();
+            service.insert("image".into(), spec.image.clone().into());
+            if let Some(port) = &spec.mesh_port {
+                let address = self
+                    .network
+                    .mesh
+                    .get(host)
+                    .ok_or_else(|| {
+                        StarryError::Validation(format!("Host `{host}` does not join the mesh"))
+                    })?
+                    .address;
+                let ports = service
+                    .entry("ports".into())
+                    .or_insert_with(|| Value::Sequence(Vec::new()));
+                ports
+                    .as_sequence_mut()
+                    .ok_or_else(|| StarryError::Validation("ports must be a list".into()))?
+                    .push(format!("{address}:{}:{}", port.port, port.target).into());
+            }
+            self.network.add_aliases(self, host, &mut service)?;
+            services.insert(name.clone().into(), Value::Mapping(service));
+        }
+        self.network
+            .add_ingress(self, host, &mut services, &mut configs)?;
+        if services.is_empty() {
+            return Err(StarryError::Validation(format!(
+                "No services configured for host `{host}`"
+            )));
+        }
+        if services.contains_key("starry-https") {
+            volumes
+                .entry("starry-caddy-data".into())
+                .or_insert(Value::Null);
+        }
+        retain_service_resources(&services, "volumes", &mut volumes);
+        retain_service_resources(&services, "configs", &mut configs);
+        let mut compose = Mapping::new();
+        compose.insert("services".into(), Value::Mapping(services));
+        if !volumes.is_empty() {
+            compose.insert("volumes".into(), Value::Mapping(volumes));
+        }
+        if !configs.is_empty() {
+            for config in configs.values_mut() {
+                if let Some(content) = config.get_mut("content")
+                    && let Some(text) = content.as_str()
+                {
+                    // Compose interpolates dollars even inside inline config files.
+                    *content = Value::String(text.replace('$', "$$"));
+                }
+            }
+            compose.insert("configs".into(), Value::Mapping(configs));
+        }
+        Ok(Value::Mapping(compose))
     }
 }
 
-/// Валидирует и записывает хост в конфигурацию (`hosts.<name>`).
+fn retain_service_resources(services: &Mapping, field: &str, resources: &mut Mapping) {
+    let names = services
+        .values()
+        .filter_map(|service| service.get(field).and_then(Value::as_sequence))
+        .flatten()
+        .filter_map(|entry| {
+            if let Some(short) = entry.as_str() {
+                return if field == "volumes" {
+                    short.split_once(':').map(|(name, _)| name)
+                } else {
+                    Some(short)
+                };
+            }
+            if field == "volumes" && entry.get("type").and_then(Value::as_str) != Some("volume") {
+                return None;
+            }
+            entry.get("source").and_then(Value::as_str)
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    resources.retain(|name, _| name.as_str().is_some_and(|name| names.contains(name)));
+}
+
+/// Validate and write a host at `hosts.<name>`.
 pub fn set_host(root: impl AsRef<Path>, name: &str, host: &HostConfig) -> Result<(), StarryError> {
     host.validate(name)?;
     let value = serde_yaml_ng::to_value(host).map_err(|source| StarryError::Schema { source })?;
     set_value(root, &format!("hosts.{name}"), value)
 }
 
-/// Удаляет хост из конфигурации (`hosts.<name>`).
+/// Remove a host from `hosts.<name>`.
 pub fn remove_host(root: impl AsRef<Path>, name: &str) -> Result<(), StarryError> {
     if name.trim().is_empty() {
         return Err(StarryError::Validation(
-            "имя хоста не может быть пустым".to_string(),
+            "Host name cannot be empty".to_string(),
         ));
     }
     remove_value(root, &format!("hosts.{name}"))
