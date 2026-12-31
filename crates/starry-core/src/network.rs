@@ -12,11 +12,15 @@ pub struct Network {
     pub mesh: BTreeMap<String, MeshNode>,
     #[serde(default)]
     pub ingress: BTreeMap<String, Ingress>,
+    #[serde(default)]
+    pub firewall: BTreeMap<String, crate::firewall::HostFirewall>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MeshNode {
     pub address: IpAddr,
+    #[serde(default)]
+    pub ipv6: Option<std::net::Ipv6Addr>,
     pub endpoint: String,
     pub listen_port: u16,
     pub public_key: String,
@@ -26,6 +30,25 @@ pub struct MeshNode {
 pub struct MeshPort {
     pub port: u16,
     pub target: u16,
+    #[serde(default)]
+    pub protocol: Transport,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Transport {
+    #[default]
+    Tcp,
+    Udp,
+}
+
+impl Transport {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tcp => "tcp",
+            Self::Udp => "udp",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,11 +61,19 @@ pub struct Ingress {
     #[serde(default)]
     pub rama_tcp: BTreeMap<u16, String>,
     #[serde(default)]
+    pub rama_udp: BTreeMap<u16, String>,
+    #[serde(default)]
     pub internal_tls: bool,
 }
 
 impl Network {
     pub fn validate(&self, config: &StarryConfig) -> Result<(), StarryError> {
+        for (host, firewall) in &self.firewall {
+            if !config.hosts.contains_key(host) {
+                return Err(invalid(format!("Unknown firewall host `{host}`")));
+            }
+            firewall.render()?;
+        }
         let mut addresses = BTreeSet::new();
         let mut keys = BTreeSet::new();
         for (host, node) in &self.mesh {
@@ -61,6 +92,16 @@ impl Network {
                     "Invalid or duplicate WireGuard settings for `{host}`"
                 )));
             }
+            if let Some(ipv6) = node.ipv6
+                && (ipv6.is_unspecified()
+                    || ipv6.is_loopback()
+                    || ipv6.is_multicast()
+                    || !addresses.insert(IpAddr::V6(ipv6)))
+            {
+                return Err(invalid(format!(
+                    "Invalid or duplicate extra IPv6 address for `{host}`"
+                )));
+            }
         }
         for host in config.hosts.keys() {
             let mut ports = BTreeSet::new();
@@ -70,7 +111,7 @@ impl Network {
                         || !valid_dns_label(name)
                         || port.port == 0
                         || port.target == 0
-                        || !ports.insert(port.port))
+                        || !ports.insert((port.port, port.protocol)))
                 {
                     return Err(invalid(format!(
                         "Invalid or duplicate mesh port for `{host}.{name}`"
@@ -84,7 +125,8 @@ impl Network {
             }
             if (!ingress.https.is_empty()
                 || !ingress.tcp.is_empty()
-                || !ingress.rama_tcp.is_empty())
+                || !ingress.rama_tcp.is_empty()
+                || !ingress.rama_udp.is_empty())
                 && ingress.bind.is_none()
             {
                 return Err(invalid(format!(
@@ -116,6 +158,12 @@ impl Network {
                 }
                 self.backend(config, target)?;
             }
+            for (port, target) in &ingress.rama_udp {
+                if *port == 0 {
+                    return Err(invalid("Invalid Rama UDP ingress port"));
+                }
+                self.backend_for(config, target, Transport::Udp)?;
+            }
         }
         Ok(())
     }
@@ -124,7 +172,7 @@ impl Network {
         &self,
         config: &StarryConfig,
         host: &str,
-    ) -> Result<Vec<(SocketAddr, SocketAddr)>, StarryError> {
+    ) -> Result<Vec<(Transport, SocketAddr, SocketAddr)>, StarryError> {
         let ingress = self
             .ingress
             .get(host)
@@ -132,17 +180,24 @@ impl Network {
         let bind = ingress
             .bind
             .ok_or_else(|| invalid("Ingress requires an explicit bind address"))?;
-        ingress
-            .rama_tcp
-            .iter()
-            .map(|(port, target)| {
-                let upstream = self
-                    .backend(config, target)?
-                    .parse()
-                    .map_err(|_| invalid("Invalid Rama upstream socket address"))?;
-                Ok((SocketAddr::new(bind, *port), upstream))
-            })
-            .collect()
+        [
+            (Transport::Tcp, &ingress.rama_tcp),
+            (Transport::Udp, &ingress.rama_udp),
+        ]
+        .into_iter()
+        .flat_map(|(protocol, routes)| {
+            routes
+                .iter()
+                .map(move |(port, target)| (protocol, port, target))
+        })
+        .map(|(protocol, port, target)| {
+            let upstream = self
+                .backend_for(config, target, protocol)?
+                .parse()
+                .map_err(|_| invalid("Invalid Rama upstream socket address"))?;
+            Ok((protocol, SocketAddr::new(bind, *port), upstream))
+        })
+        .collect()
     }
 
     pub fn wireguard(&self, host: &str) -> Result<String, StarryError> {
@@ -157,10 +212,17 @@ impl Network {
             host_prefix(node.address),
             node.listen_port
         );
+        if let Some(ipv6) = node.ipv6 {
+            writeln!(output, "Address = {ipv6}/128").expect("writing to a String cannot fail");
+        }
         for (peer, remote) in self.mesh.iter().filter(|(peer, _)| peer.as_str() != host) {
+            let extra = remote
+                .ipv6
+                .map(|ip| format!(", {ip}/128"))
+                .unwrap_or_default();
             writeln!(
                 output,
-                "\n# {peer}\n[Peer]\nPublicKey = {}\nAllowedIPs = {}/{}\nEndpoint = {}\nPersistentKeepalive = 25",
+                "\n# {peer}\n[Peer]\nPublicKey = {}\nAllowedIPs = {}/{}{extra}\nEndpoint = {}\nPersistentKeepalive = 25",
                 remote.public_key, remote.address, host_prefix(remote.address), remote.endpoint
             ).expect("writing to a String cannot fail");
         }
@@ -233,6 +295,8 @@ impl Network {
                 writeln!(caddy, "{domain} {{\n    reverse_proxy {backend}").unwrap();
                 if ingress.internal_tls {
                     caddy.push_str("    tls internal\n");
+                } else {
+                    caddy.push_str("    tls {\n        issuer acme {\n            disable_tlsalpn_challenge\n        }\n    }\n");
                 }
                 caddy.push_str("}\n");
             }
@@ -279,14 +343,26 @@ impl Network {
     }
 
     fn backend(&self, config: &StarryConfig, target: &str) -> Result<String, StarryError> {
+        self.backend_for(config, target, Transport::Tcp)
+    }
+
+    fn backend_for(
+        &self,
+        config: &StarryConfig,
+        target: &str,
+        protocol: Transport,
+    ) -> Result<String, StarryError> {
         let resolve = || {
             let (host, name) = target.split_once('.')?;
             let node = self.mesh.get(host)?;
             let (_, service) = config
                 .services_on(host)
                 .find(|(service, _)| service.as_str() == name)?;
-            let port = service.placement.mesh_port.as_ref()?.port;
-            Some(SocketAddr::new(node.address, port).to_string())
+            let port = service.placement.mesh_port.as_ref()?;
+            if port.protocol != protocol {
+                return None;
+            }
+            Some(SocketAddr::new(node.address, port.port).to_string())
         };
         resolve().ok_or_else(|| {
             invalid(format!(

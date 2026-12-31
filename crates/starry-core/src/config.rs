@@ -248,9 +248,14 @@ impl StarryConfig {
                     .ok_or_else(|| StarryError::Validation("ports must be a list".into()))?
                     .push(
                         format!(
-                            "{}:{}",
+                            "{}:{}{}",
                             std::net::SocketAddr::new(address, port.port),
-                            port.target
+                            port.target,
+                            if port.protocol == crate::network::Transport::Udp {
+                                "/udp"
+                            } else {
+                                ""
+                            },
                         )
                         .into(),
                     );

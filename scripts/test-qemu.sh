@@ -42,6 +42,13 @@ mkdir -p "$work/bin"
 export STARRY_TEST_KNOWN_HOSTS="$known_hosts"
 cat > "$work/bin/ssh" <<'EOF'
 #!/bin/sh
+if [ "${STARRY_TEST_DROP_FIREWALL_ACK:-}" = yes ]; then
+    for argument do
+        case "$argument" in
+            *"Firewall transaction is no longer pending"*) exit 42 ;;
+        esac
+    done
+fi
 exec /usr/bin/ssh -o "UserKnownHostsFile=$STARRY_TEST_KNOWN_HOSTS" "$@"
 EOF
 chmod +x "$work/bin/ssh"
@@ -99,7 +106,7 @@ provision() {
     guest "$1" 'sudo cloud-init status --wait && sudo sh -eu' <<'EOF'
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o Acquire::Languages=none update -q
-apt-get install -y -q --no-install-recommends docker.io wireguard-tools curl
+apt-get install -y -q --no-install-recommends docker.io wireguard-tools curl nftables iputils-ping
 install -d /usr/local/lib/docker/cli-plugins
 curl -fsSL --retry 3 https://github.com/docker/compose/releases/download/v2.35.1/docker-compose-linux-x86_64 \
     -o /usr/local/lib/docker/cli-plugins/docker-compose
@@ -159,24 +166,45 @@ edge_key=$("$starry" network key edge "$config")
 app_key=$("$starry" network key app "$config")
 cat > "$config/network.yaml" <<EOF
 mesh:
-  edge: {address: 10.77.0.1, endpoint: "10.0.2.2:15181", listen_port: 51820, public_key: "$edge_key"}
-  app: {address: 10.77.0.2, endpoint: "10.0.2.2:15182", listen_port: 51820, public_key: "$app_key"}
+  edge: {address: 10.77.0.1, ipv6: "fd77::1", endpoint: "10.0.2.2:15181", listen_port: 51820, public_key: "$edge_key"}
+  app: {address: 10.77.0.2, ipv6: "fd77::2", endpoint: "10.0.2.2:15182", listen_port: 51820, public_key: "$app_key"}
 ingress:
   edge:
     bind: 0.0.0.0
     rama_tcp: {8081: app.web}
+    rama_udp: {8082: app.echo}
     internal_tls: true
     https: {web.starry.test: app.web}
     tcp: {8080: app.web}
+firewall:
+  edge:
+    tcp: {8081: ["127.0.0.0/8"]}
 EOF
 guest 22222 'docker run -d --restart unless-stopped --name smoke-registry -p 127.0.0.1:5000:5000 registry:2 &&
     docker tag nginx:alpine localhost:5000/starry-web:rolling &&
     docker push localhost:5000/starry-web:rolling'
 "$starry" -c "$config" config set services.web '{image: "localhost:5000/starry-web:rolling", x-starry: {hosts: [app], mesh_port: {port: 8000, target: 80}}}'
 "$starry" -c "$config" config set services.client '{image: alpine:3, command: [sleep, infinity], x-starry: {hosts: [edge]}}'
+echo_program=$(cat <<'PY'
+import socket
+
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
+    listener.bind(("0.0.0.0", 9000))
+    while True:
+        packet, peer = listener.recvfrom(1024)
+        listener.sendto(packet, peer)
+PY
+)
+echo_service=$(jq -cn --arg code "$echo_program" '{
+    image: "python:3-alpine",
+    command: ["python", "-u", "-c", $code],
+    "x-starry": {hosts: ["app"], mesh_port: {port: 8001, target: 9000, protocol: "udp"}}
+}')
+"$starry" -c "$config" config set services.echo "$echo_service"
 "$starry" -c "$config" config validate
 "$starry" network up edge "$config"
 "$starry" network up app "$config"
+guest 22221 'ping -6 -c 2 -W 5 fd77::2'
 plan=$("$starry" docker plan app "$config")
 printf '%s\n' "$plan" | grep -Fx 'create web'
 token=$(printf '%s\n' "$plan" | awk '/^plan / { print $2 }')
@@ -184,6 +212,33 @@ token=$(printf '%s\n' "$plan" | awk '/^plan / { print $2 }')
 "$starry" docker up edge "$config"
 "$starry" network proxy-up edge "$config"
 guest 22221 'curl -fsS http://127.0.0.1:8081/' | grep -q 'Welcome to nginx'
+guest 22221 'python3 -' <<'PY'
+import socket
+
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+    client.settimeout(8)
+    client.sendto(b"starry-udp", ("127.0.0.1", 8082))
+    assert client.recv(32) == b"starry-udp"
+PY
+
+echo "Testing firewall confirmation and watchdog rollback"
+"$starry" network firewall edge "$config" --apply
+guest 22221 'curl -fsS http://127.0.0.1:8081/' | grep -q 'Welcome to nginx'
+"$starry" -c "$config" config set network.firewall.edge.tcp '{8081: ["192.0.2.0/24"]}'
+if STARRY_TEST_DROP_FIREWALL_ACK=yes "$starry" network firewall edge "$config" --apply; then
+    echo "Firewall unexpectedly confirmed without an SSH acknowledgment" >&2
+    exit 1
+fi
+if guest 22221 'curl -fsS --max-time 2 http://127.0.0.1:8081/'; then
+    echo "Unconfirmed firewall rule did not take effect" >&2
+    exit 1
+fi
+for attempt in {1..70}; do
+    if guest 22221 'sudo test ! -d /run/starry-firewall-pending'; then break; fi
+    sleep 2
+done
+guest 22221 'curl -fsS --max-time 5 http://127.0.0.1:8081/' | grep -q 'Welcome to nginx'
+"$starry" -c "$config" config set network.firewall.edge.tcp '{8081: ["127.0.0.0/8"]}'
 
 original=$(guest 22222 'docker inspect --format "{{.Id}}" starry-web-1')
 "$starry" docker up app "$config"

@@ -6,6 +6,7 @@ pub mod hosts;
 pub mod init;
 pub mod mesh;
 pub mod network;
+mod network_firewall;
 pub mod secret;
 
 use std::path::PathBuf;

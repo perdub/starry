@@ -1158,6 +1158,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "rama-udp"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78708d220ec4f0f6352f19554c4dfd5d811def3901d0a0ed95c5f6fa92af9e49"
+dependencies = [
+ "ahash",
+ "libc",
+ "parking_lot 0.13.0",
+ "rama-core",
+ "rama-net",
+ "rama-utils",
+ "tokio",
+ "tokio-util",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "rama-utils"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1447,6 +1464,7 @@ dependencies = [
  "clap",
  "rama-core",
  "rama-tcp",
+ "rama-udp",
  "serde_json",
  "starry-core",
  "tokio",

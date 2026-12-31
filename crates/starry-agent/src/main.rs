@@ -47,6 +47,14 @@ enum AgentCommand {
         upstream: std::net::SocketAddr,
     },
     #[cfg(unix)]
+    /// Forward UDP datagrams to a fixed upstream using Rama sockets
+    ProxyUdp {
+        #[arg(long)]
+        bind: std::net::SocketAddr,
+        #[arg(long)]
+        upstream: std::net::SocketAddr,
+    },
+    #[cfg(unix)]
     /// Serve requests on a local Unix socket
     Serve {
         #[arg(long, default_value = "/run/starry/agent.sock")]
@@ -106,6 +114,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         #[cfg(unix)]
         AgentCommand::ProxyTcp { bind, upstream } => proxy::serve(bind, upstream),
+        #[cfg(unix)]
+        AgentCommand::ProxyUdp { bind, upstream } => proxy::serve_udp(bind, upstream),
         #[cfg(unix)]
         AgentCommand::Serve { socket } => ipc::serve(&socket),
         #[cfg(unix)]

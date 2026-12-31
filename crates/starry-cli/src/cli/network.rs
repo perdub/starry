@@ -13,7 +13,15 @@ pub struct NetworkArgs {
 
 #[derive(Debug, Subcommand)]
 enum Action {
-    /// Install configured Rama TCP listeners on a systemd host
+    /// Validate or apply the explicit host input-port policy
+    Firewall {
+        host: String,
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Install configured Rama TCP and UDP listeners on a systemd host
     ProxyUp {
         host: String,
         #[arg(default_value = ".")]
@@ -47,7 +55,8 @@ pub fn run(
         Action::Key { path, .. }
         | Action::Render { path, .. }
         | Action::Up { path, .. }
-        | Action::ProxyUp { path, .. } => path,
+        | Action::ProxyUp { path, .. }
+        | Action::Firewall { path, .. } => path,
     };
     if configured_path == std::path::Path::new(".") {
         *configured_path = ctx.config_dir.clone();
@@ -56,13 +65,26 @@ pub fn run(
         Action::Key { host, path }
         | Action::Render { host, path }
         | Action::Up { host, path }
-        | Action::ProxyUp { host, path } => (host, path),
+        | Action::ProxyUp { host, path }
+        | Action::Firewall { host, path, .. } => (host, path),
     };
     let config = StarryConfig::from_value(&load_tree(path)?)?;
     let target = config.hosts.get(host).ok_or("Unknown host")?;
     match args.action {
+        Action::Firewall { apply: change, .. } => {
+            let policy = config
+                .network
+                .firewall
+                .get(host)
+                .ok_or("Host has no firewall policy")?;
+            if change {
+                super::network_firewall::apply_rules(target, path, policy)?;
+            } else {
+                print!("{}", policy.render()?);
+            }
+        }
         Action::ProxyUp { .. } => {
-            for (bind, upstream) in config.network.rama_routes(&config, host)? {
+            for (protocol, bind, upstream) in config.network.rama_routes(&config, host)? {
                 let mut command = ssh(target, path)?;
                 command.arg(privileged_script(
                     INSTALL_PROXY,
@@ -70,6 +92,7 @@ pub fn run(
                         &bind.port().to_string(),
                         &bind.to_string(),
                         &upstream.to_string(),
+                        protocol.as_str(),
                     ],
                 ));
                 apply(&mut command, "")?;
@@ -103,20 +126,20 @@ pub fn run(
 
 const INSTALL_PROXY: &str = r#"
 set -eu
-unit=starry-rama-tcp-$1.service
+unit=starry-rama-$4-$1.service
 [ -d /run/systemd/system ] || { echo "Rama proxy installation requires systemd" >&2; exit 1; }
-/usr/local/bin/starry-agent proxy-tcp --help >/dev/null
+/usr/local/bin/starry-agent "proxy-$4" --help >/dev/null
 file=/etc/systemd/system/$unit
 candidate=$(mktemp /etc/systemd/system/.starry-rama.XXXXXX)
 trap "rm -f -- \"$candidate\" \"$candidate.old\"" EXIT
 cat > "$candidate" <<EOF
 [Unit]
-Description=Starry Rama TCP listener $2
+Description=Starry Rama $4 listener $2
 After=network-online.target wg-quick@starry0.service
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/starry-agent proxy-tcp --bind $2 --upstream $3
+ExecStart=/usr/local/bin/starry-agent proxy-$4 --bind $2 --upstream $3
 DynamicUser=yes
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE

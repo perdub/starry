@@ -3,6 +3,7 @@ pub mod bundle;
 pub mod config;
 pub mod crypto;
 pub mod error;
+pub mod firewall;
 pub mod mesh;
 pub mod network;
 pub mod prompt;

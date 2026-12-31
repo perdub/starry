@@ -154,6 +154,17 @@ fn rejects_host_with_empty_address_or_login() {
     ));
 }
 #[test]
+fn repository_example_matches_configuration_schema() {
+    let example = include_str!("../../../starry.example.yaml");
+    let config = StarryConfig::from_value(&serde_yaml_ng::from_str(example).unwrap()).unwrap();
+    assert!(
+        config.compose_for("app").unwrap()["services"]
+            .get("web")
+            .is_some()
+    );
+}
+
+#[test]
 fn compose_contains_only_services_for_selected_host() {
     let tree = serde_yaml_ng::from_str(
         r#"
