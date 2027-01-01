@@ -80,14 +80,7 @@ pub fn run(
     let target = config.hosts.get(host).ok_or("Unknown host")?;
     match args.action {
         Action::PrivateUp { .. } => {
-            let prefix = config
-                .private_prefix(host)?
-                .ok_or("Host has no container prefix")?;
-            let subnet = format!("{prefix}/64");
-            let dns = std::net::Ipv6Addr::from(u128::from(prefix) + 0x53).to_string();
-            let mut command = ssh(target, path)?;
-            command.arg(privileged_script(PRIVATE_UP_SCRIPT, &[&subnet, &dns]));
-            apply(&mut command, &config.private_dns_hosts()?)?;
+            private_up(&config, host, path)?;
         }
         Action::Firewall { apply: change, .. } => {
             let policy = config
@@ -140,6 +133,21 @@ pub fn run(
         }
     }
     Ok(())
+}
+
+pub(super) fn private_up(
+    config: &StarryConfig,
+    host: &str,
+    path: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let prefix = config
+        .private_prefix(host)?
+        .ok_or("Host has no container prefix")?;
+    let subnet = format!("{prefix}/64");
+    let dns = std::net::Ipv6Addr::from(u128::from(prefix) + 0x53).to_string();
+    let mut command = ssh(&config.hosts[host], path)?;
+    command.arg(privileged_script(PRIVATE_UP_SCRIPT, &[&subnet, &dns]));
+    apply(&mut command, &config.private_dns_hosts()?)
 }
 
 const PRIVATE_UP_SCRIPT: &str = r#"
@@ -214,11 +222,17 @@ staged=$(mktemp "$state/.hosts.XXXXXX")
 trap 'rm -f -- "$staged"' EXIT
 cat > "$staged"
 chmod 644 "$staged"
+changed=no
+if ! cmp -s "$staged" "$state/hosts"; then changed=yes; fi
 mv -f -- "$staged" "$state/hosts"
 if docker container inspect "$container" >/dev/null 2>&1; then
     owner=$(docker container inspect --format '{{index .Config.Labels "starry.private"}}' "$container")
     [ "$owner" = true ] || { echo "Existing Starry DNS container is unmanaged" >&2; exit 1; }
-    docker start "$container" >/dev/null
+    if [ "$changed" = yes ]; then
+        docker restart "$container" >/dev/null
+    else
+        docker start "$container" >/dev/null
+    fi
 else
     docker run --detach --name "$container" --label starry.private=true --restart unless-stopped \
         --network "$network" --ip6 "$dns" \

@@ -302,7 +302,7 @@ pub fn run(
     Ok(())
 }
 
-fn plan_command(
+pub(super) fn plan_command(
     project: &str,
     token: &str,
     replacement: Option<&str>,
@@ -627,7 +627,7 @@ fn validate_token(value: &str) -> Result<(), &'static str> {
     }
 }
 
-fn validate_project(value: &str) -> Result<(), &'static str> {
+pub(super) fn validate_project(value: &str) -> Result<(), &'static str> {
     validate_token(value)?;
     if value
         .bytes()
@@ -740,6 +740,14 @@ pub(super) fn ssh(
     target: &HostConfig,
     path: &Path,
 ) -> Result<SshCommand, Box<dyn std::error::Error>> {
+    ssh_mode(target, path, false)
+}
+
+pub(super) fn ssh_mode(
+    target: &HostConfig,
+    path: &Path,
+    tty: bool,
+) -> Result<SshCommand, Box<dyn std::error::Error>> {
     let key = target
         .ssh
         .key
@@ -767,7 +775,7 @@ pub(super) fn ssh(
     let mut command = Command::new("ssh");
     command
         .args([
-            "-T",
+            if tty { "-tt" } else { "-T" },
             "-o",
             "BatchMode=yes",
             "-o",

@@ -7,6 +7,8 @@ use starry_core::{StarryConfig, load_tree, postgres::Instance};
 
 use super::{CliContext, docker};
 
+mod migration;
+
 type Error = Box<dyn std::error::Error>;
 
 #[derive(Debug, Args)]
@@ -31,6 +33,23 @@ enum Action {
         database: String,
         archive: PathBuf,
     },
+    /// Preview or confirm moving a managed database to the instance declared in YAML
+    Migrate {
+        service: String,
+        #[arg(long)]
+        from: String,
+        #[arg(long, default_value = "starry")]
+        project: String,
+        #[arg(long)]
+        expect_plan: Option<String>,
+    },
+    /// Open a read-only psql session over SSH
+    Connect {
+        instance: String,
+        database: String,
+        #[arg(short, long)]
+        command: Option<String>,
+    },
 }
 
 pub fn run(args: PostgresArgs, ctx: &CliContext) -> Result<(), Error> {
@@ -47,32 +66,11 @@ pub fn run(args: PostgresArgs, ctx: &CliContext) -> Result<(), Error> {
                 .first()
                 .ok_or("Unknown or unused PostgreSQL instance")?
                 .3;
-            let mut command = command(
-                &config,
-                path,
-                instance,
-                include_str!("postgres/start.sh"),
-                &[
-                    &instance.container(),
-                    &instance.image,
-                    &instance.address.to_string(),
-                    &instance.dns_name(),
-                ],
-            )?;
-            docker::apply(&mut command, "")?;
+            start(&config, path, instance)?;
             let mut seen = std::collections::BTreeSet::new();
             for (_, _, binding, _) in selected {
                 if seen.insert(&binding.name) {
-                    let mut arguments = vec![binding.name.as_str(), binding.user.as_str()];
-                    arguments.extend(binding.extensions());
-                    let mut command = database_command(
-                        &config,
-                        path,
-                        instance,
-                        include_str!("postgres/reconcile.sh"),
-                        &arguments,
-                    )?;
-                    docker::apply(&mut command, &format!("{}\n", binding.password(&config)?))?;
+                    reconcile(&config, path, instance, binding)?;
                 }
             }
         }
@@ -125,8 +123,87 @@ pub fn run(args: PostgresArgs, ctx: &CliContext) -> Result<(), Error> {
                 return Err("PostgreSQL restore failed".into());
             }
         }
+        Action::Migrate {
+            service,
+            from,
+            project,
+            expect_plan,
+        } => {
+            migration::run(
+                &config,
+                path,
+                &service,
+                &from,
+                &project,
+                expect_plan.as_deref(),
+            )?;
+        }
+        Action::Connect {
+            instance,
+            database,
+            command,
+        } => {
+            let (_, _, _, instance) = bindings
+                .iter()
+                .find(|(_, _, binding, entry)| entry.id == instance && binding.name == database)
+                .ok_or("Unknown managed database")?;
+            let container = instance.container();
+            let mut args = vec![container.as_str(), database.as_str()];
+            let mut ssh = docker::ssh_mode(&config.hosts[&instance.host], path, command.is_none())?;
+            if let Some(sql) = &command {
+                args.push(sql);
+            }
+            ssh.arg(docker::privileged_script(CONNECT, &args));
+            if !ssh.status()?.success() {
+                return Err("PostgreSQL connection ended unsuccessfully".into());
+            }
+        }
     }
     Ok(())
+}
+
+fn start(config: &StarryConfig, path: &Path, instance: &Instance) -> Result<(), Error> {
+    let mut command = command(
+        config,
+        path,
+        instance,
+        include_str!("postgres/start.sh"),
+        &[
+            &instance.container(),
+            &instance.image,
+            &instance.address.to_string(),
+            &instance.dns_name(),
+        ],
+    )?;
+    docker::apply(&mut command, "")
+}
+
+fn reconcile(
+    config: &StarryConfig,
+    path: &Path,
+    instance: &Instance,
+    binding: &starry_core::postgres::DatabaseBinding,
+) -> Result<(), Error> {
+    let mut arguments = vec![binding.name.as_str(), binding.user.as_str()];
+    arguments.extend(binding.extensions());
+    let mut command = database_command(
+        config,
+        path,
+        instance,
+        include_str!("postgres/reconcile.sh"),
+        &arguments,
+    )?;
+    docker::apply(&mut command, &format!("{}\n", binding.password(config)?))
+}
+
+fn provision(
+    config: &StarryConfig,
+    path: &Path,
+    instance: &Instance,
+    binding: &starry_core::postgres::DatabaseBinding,
+) -> Result<(), Error> {
+    start(config, path, instance)?;
+    reconcile(config, path, instance, binding)
 }
 
 fn command(
@@ -245,9 +322,27 @@ const EXPORT: &str = r#"
 docker exec -u postgres "$container" pg_dump --format=custom --no-owner --no-acl --dbname="$1"
 "#;
 
+const CONNECT: &str = r#"
+set -eu
+test "$(docker container inspect --format '{{index .Config.Labels "starry.postgres"}}' "$1")" = true
+reader="starry_read_$(printf "%s" "$2" | sha256sum | cut -c 1-24)"
+if [ "$#" -eq 3 ]; then
+    exec docker exec -u postgres "$1" psql -X -v ON_ERROR_STOP=1 -U "$reader" -d "$2" -c "$3"
+fi
+exec docker exec -it -u postgres "$1" psql -X -U "$reader" -d "$2"
+"#;
+
 const RESTORE: &str = r#"
 database=$1 owner=$2
 objects=$(admin -d "$database" -Atqc "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND c.relkind IN ('r','p','S','v','m','f')")
 [ "$objects" = 0 ] || { echo "Restore requires an empty database" >&2; exit 1; }
-docker exec -u postgres -i "$container" pg_restore --single-transaction --exit-on-error +    --no-owner --no-acl --role="$owner" --dbname="$database"
+docker exec -u postgres -i "$container" sh -eu -c '
+    archive=$(mktemp)
+    trap "rm -f -- \"$archive\" \"$archive.list\"" EXIT
+    cat > "$archive"
+    pg_restore -l "$archive" > "$archive.list"
+    sed -i "/ EXTENSION - /d; / COMMENT - EXTENSION /d" "$archive.list"
+    pg_restore --single-transaction --exit-on-error --use-list="$archive.list" \
+        --no-owner --no-acl --role="$1" --dbname="$2" "$archive"
+' -- "$owner" "$database"
 "#;

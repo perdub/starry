@@ -408,4 +408,30 @@ remote_ip=$(pg_query 22221 postgres-fixture-remote-client-1 'SELECT inet_server_
 pg_query 22222 postgres-fixture-local-client-1 'CREATE TABLE retained AS SELECT 42 AS value'
 "$starry" -c "$pg_config" db up app
 [[ $(pg_query 22222 postgres-fixture-local-client-1 'SELECT value FROM retained') == 42 ]]
+
+echo "Testing planned database migration, recovery on failure, and read-only access"
+pg_query 22221 postgres-fixture-remote-client-1 'CREATE TABLE retained AS SELECT 84 AS value'
+"$starry" -c "$pg_config" config set services.remote-client.x-starry.database.instance edge
+"$starry" -c "$pg_config" db up edge
+guest 22221 'docker exec -u postgres starry-postgres-edge psql -X -d remote_db -c "CREATE TABLE migration_obstacle (id integer)"'
+token=$("$starry" -c "$pg_config" db migrate remote-client --from app --project postgres-fixture | awk '/^plan / { print $2 }')
+if "$starry" -c "$pg_config" db migrate remote-client --from app --project postgres-fixture --expect-plan "$token"; then
+    echo "Migration unexpectedly replaced a non-empty database" >&2
+    exit 1
+fi
+[[ $(pg_query 22221 postgres-fixture-remote-client-1 'SELECT value FROM retained') == 84 ]]
+[[ $(pg_query 22221 postgres-fixture-remote-client-1 'SELECT inet_server_addr()') == "$app_ip" ]]
+guest 22221 'docker exec -u postgres starry-postgres-edge psql -X -d remote_db -c "DROP TABLE migration_obstacle"'
+token=$("$starry" -c "$pg_config" db migrate remote-client --from app --project postgres-fixture | awk '/^plan / { print $2 }')
+"$starry" -c "$pg_config" db migrate remote-client --from app --project postgres-fixture --expect-plan "$token"
+[[ $(pg_query 22221 postgres-fixture-remote-client-1 'SELECT value FROM retained') == 84 ]]
+[[ $(pg_query 22221 postgres-fixture-remote-client-1 'SELECT inet_server_addr()') == "$edge_ip" ]]
+[[ $(guest 22222 'docker exec -u postgres starry-postgres-app psql -X -d remote_db -Atqc "SELECT value FROM retained"') == 84 ]]
+"$starry" -c "$pg_config" db connect edge remote_db --command 'SELECT value FROM retained' | grep -qw 84
+if "$starry" -c "$pg_config" db connect edge remote_db --command 'DELETE FROM retained'; then
+    echo "The manual reader unexpectedly wrote to the database" >&2
+    exit 1
+fi
+"$starry" -c "$pg_config" db export edge remote_db "$work/remote-db.dump"
+test -s "$work/remote-db.dump"
 echo "All QEMU fleet checks passed"

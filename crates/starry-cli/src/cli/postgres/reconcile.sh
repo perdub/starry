@@ -2,7 +2,8 @@ database=$1 login=$2
 shift 2
 IFS= read -r password
 test -n "$password"
-admin -d postgres -v "db=$database" -v "login=$login" <<'SQL'
+reader="starry_read_$(printf "%s" "$database" | sha256sum | cut -c 1-24)"
+admin -d postgres -v "db=$database" -v "login=$login" -v "reader=$reader" <<'SQL'
 SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION', :'login')
   WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'login') \gexec
 SELECT format('CREATE DATABASE %I OWNER %I ALLOW_CONNECTIONS false', :'db', :'login')
@@ -15,6 +16,11 @@ SELECT 1 / 0;
 \endif
 REVOKE CONNECT ON DATABASE postgres, template1 FROM PUBLIC;
 REVOKE CONNECT ON DATABASE :"db" FROM PUBLIC;
+SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION', :'reader')
+  WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'reader') \gexec
+ALTER ROLE :"reader" SET default_transaction_read_only = on;
+GRANT pg_read_all_data TO :"reader";
+GRANT CONNECT ON DATABASE :"db" TO :"reader";
 ALTER DATABASE :"db" ALLOW_CONNECTIONS true;
 SQL
 { printf '%s\n' "$password" "$password"; } |
