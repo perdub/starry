@@ -156,6 +156,35 @@ fn set_host_and_remove_host_work_and_validate() {
     assert!(cfg_after.hosts.is_empty());
 }
 #[test]
+fn overlay_can_reimport_a_service_using_an_existing_external_volume() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(root, "starry.yaml", "volumes: {data: {external: true}}\n");
+    write(root, "volumes.yaml", "shared: {external: true}\n");
+    let overlay = serde_yaml_ng::from_str(
+        "volumes: {data: {external: true}, shared: {external: true}}\nservices: {web: {image: nginx}}",
+    )
+    .unwrap();
+
+    starry_core::tree::add_overlay(root, &overlay, |_| Ok(())).unwrap();
+    let first = fs::read_to_string(root.join("starry.yaml")).unwrap();
+    starry_core::tree::add_overlay(root, &overlay, |_| Ok(())).unwrap();
+
+    let tree = load_tree(root).unwrap();
+    assert_eq!(
+        get_path(&tree, "services.web.image").unwrap().as_str(),
+        Some("nginx")
+    );
+    assert_eq!(
+        get_path(&tree, "volumes.shared.external")
+            .unwrap()
+            .as_bool(),
+        Some(true)
+    );
+    assert_eq!(fs::read_to_string(root.join("starry.yaml")).unwrap(), first);
+}
+
+#[test]
 fn overlay_conflict_does_not_change_config_on_disk() {
     let dir = tempdir().unwrap();
     let root = dir.path();

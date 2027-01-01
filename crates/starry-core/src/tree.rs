@@ -46,8 +46,9 @@ pub fn add_overlay(
 ) -> Result<(), StarryError> {
     let path = find_root_file(root)?;
     let mut effective = load_tree(root)?;
-    let incoming = Value::Mapping(overlay.clone());
-    check_overlay(&effective, &incoming, "")?;
+    let Some(incoming) = missing_overlay(&effective, &Value::Mapping(overlay.clone()), "")? else {
+        return validate(&effective);
+    };
     deep_merge(&mut effective, incoming.clone(), "", &path)?;
     validate(&effective)?;
     let mut document = Value::Mapping(parse_root_file(&path)?);
@@ -55,23 +56,32 @@ pub fn add_overlay(
     write_yaml_mapping(&path, document.as_mapping().expect("root is a mapping"))
 }
 
-fn check_overlay(current: &Value, incoming: &Value, path: &str) -> Result<(), StarryError> {
+fn missing_overlay(
+    current: &Value,
+    incoming: &Value,
+    path: &str,
+) -> Result<Option<Value>, StarryError> {
     if current == incoming {
-        return Ok(());
+        return Ok(None);
     }
     if let (Some(left), Some(right)) = (current.as_mapping(), incoming.as_mapping()) {
+        let mut missing = Mapping::new();
         for (key, value) in right {
             if let Some(existing) = left.get(key) {
-                let key = key.as_str().unwrap_or("<non-string key>");
+                let name = key.as_str().unwrap_or("<non-string key>");
                 let next = if path.is_empty() {
-                    key.to_owned()
+                    name.to_owned()
                 } else {
-                    format!("{path}.{key}")
+                    format!("{path}.{name}")
                 };
-                check_overlay(existing, value, &next)?;
+                if let Some(child) = missing_overlay(existing, value, &next)? {
+                    missing.insert(key.clone(), child);
+                }
+            } else {
+                missing.insert(key.clone(), value.clone());
             }
         }
-        return Ok(());
+        return Ok((!missing.is_empty()).then_some(Value::Mapping(missing)));
     }
     Err(StarryError::Validation(format!(
         "Import conflicts with existing key `{path}`"
