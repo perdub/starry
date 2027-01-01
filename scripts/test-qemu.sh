@@ -126,6 +126,87 @@ systemctl enable --now docker
 EOF
 }
 
+postgres_checks() {
+    local pg_config edge_key app_key token node edge_ip app_ip remote_ip
+    echo "Testing routed container addresses and host-local PostgreSQL"
+    pg_config="$work/postgres-config"
+    mkdir "$pg_config"
+    "$starry" -c "$config" config show --format json | jq '{hosts}' > "$pg_config/starry.yaml"
+    edge_key=$("$starry" -c "$pg_config" network key edge)
+    app_key=$("$starry" -c "$pg_config" network key app)
+    cat > "$pg_config/network.yaml" <<EOF
+mesh:
+  edge: {address: 10.77.0.1, ipv6: "fd77::1", endpoint: "10.0.2.2:15181", listen_port: 51820, public_key: "$edge_key", container_prefix: "fd80:1:1::/48"}
+  app: {address: 10.77.0.2, ipv6: "fd77::2", endpoint: "10.0.2.2:15182", listen_port: 51820, public_key: "$app_key", container_prefix: "fd80:1:2::/48"}
+EOF
+    export STARRY_MASTER_KEY=$("$starry" secret keygen)
+    "$starry" -c "$pg_config" secret set LOCAL_PASSWORD 'fixture-local-:;@%$'
+    "$starry" -c "$pg_config" secret set REMOTE_PASSWORD 'fixture-remote-:;@%$'
+    "$starry" -c "$pg_config" config set services.local-client \
+        '{image: "postgres:17-bookworm", command: [sleep, infinity], x-starry: {hosts: [edge, app], database: {name: scratch, user: scratch_role, password: "!enc.LOCAL_PASSWORD"}}}'
+    "$starry" -c "$pg_config" config set services.remote-client \
+        '{image: "postgres:17-bookworm", command: [sleep, infinity], x-starry: {hosts: [edge], database: {instance: app, name: remote_db, user: remote_role, password: "!enc.REMOTE_PASSWORD", extensions: []}}}'
+    "$starry" -c "$pg_config" config validate
+    for node in edge app; do
+        "$starry" -c "$pg_config" network up "$node"
+        "$starry" -c "$pg_config" network private-up "$node"
+    done
+    "$starry" -c "$pg_config" db up edge
+    "$starry" -c "$pg_config" db up app
+    for node in edge app; do
+        token=$("$starry" -c "$pg_config" docker plan "$node" --project postgres-fixture | awk '/^plan / { print $2 }')
+        "$starry" -c "$pg_config" docker apply "$node" --project postgres-fixture --expect-plan "$token"
+    done
+    pg_query() {
+        local port=$1 container=$2 query=$3
+        guest "$port" "docker exec $container sh -c 'psql \"\$DatabaseConnection\" -Atqc \"\$1\"' -- '$query'"
+    }
+    edge_ip=$(pg_query 22221 postgres-fixture-local-client-1 'SELECT inet_server_addr()')
+    app_ip=$(pg_query 22222 postgres-fixture-local-client-1 'SELECT inet_server_addr()')
+    remote_ip=$(pg_query 22221 postgres-fixture-remote-client-1 'SELECT inet_server_addr()')
+    [[ $edge_ip == fd80:1:1:* && $app_ip == fd80:1:2:* && $remote_ip == "$app_ip" ]]
+    [[ $(pg_query 22221 postgres-fixture-remote-client-1 'SELECT inet_client_addr()') == fd80:1:1:* ]]
+    [[ -z $(guest 22222 'docker port starry-postgres-app') ]]
+    if pg_query 22221 postgres-fixture-remote-client-1 '\connect scratch'; then
+        echo "A PostgreSQL role unexpectedly connected to another database" >&2
+        exit 1
+    fi
+    if guest 22221 "docker exec postgres-fixture-remote-client-1 sh -c 'uri=\$(printf \"%s\" \"\$DatabaseConnection\" | sed \"s/sslmode=verify-full/sslmode=disable/\"); psql \"\$uri\" -w -c \"SELECT 1\"'"; then
+        echo "PostgreSQL unexpectedly allowed a connection without TLS" >&2
+        exit 1
+    fi
+    [[ $(pg_query 22222 postgres-fixture-local-client-1 'SELECT count(*) FROM pg_extension') == 4 ]]
+    pg_query 22222 postgres-fixture-local-client-1 'CREATE TABLE retained AS SELECT 42 AS value'
+    "$starry" -c "$pg_config" db up app
+    [[ $(pg_query 22222 postgres-fixture-local-client-1 'SELECT value FROM retained') == 42 ]]
+
+    echo "Testing planned database migration, recovery on failure, and read-only access"
+    pg_query 22221 postgres-fixture-remote-client-1 'CREATE TABLE retained AS SELECT 84 AS value'
+    "$starry" -c "$pg_config" config set services.remote-client.x-starry.database.instance edge
+    "$starry" -c "$pg_config" db up edge
+    guest 22221 'docker exec -u postgres starry-postgres-edge psql -X -d remote_db -c "CREATE TABLE migration_obstacle (id integer)"'
+    token=$("$starry" -c "$pg_config" db migrate remote-client --from app --project postgres-fixture | awk '/^plan / { print $2 }')
+    if "$starry" -c "$pg_config" db migrate remote-client --from app --project postgres-fixture --expect-plan "$token"; then
+        echo "Migration unexpectedly replaced a non-empty database" >&2
+        exit 1
+    fi
+    [[ $(pg_query 22221 postgres-fixture-remote-client-1 'SELECT value FROM retained') == 84 ]]
+    [[ $(pg_query 22221 postgres-fixture-remote-client-1 'SELECT inet_server_addr()') == "$app_ip" ]]
+    guest 22221 'docker exec -u postgres starry-postgres-edge psql -X -d remote_db -c "DROP TABLE migration_obstacle"'
+    token=$("$starry" -c "$pg_config" db migrate remote-client --from app --project postgres-fixture | awk '/^plan / { print $2 }')
+    "$starry" -c "$pg_config" db migrate remote-client --from app --project postgres-fixture --expect-plan "$token"
+    [[ $(pg_query 22221 postgres-fixture-remote-client-1 'SELECT value FROM retained') == 84 ]]
+    [[ $(pg_query 22221 postgres-fixture-remote-client-1 'SELECT inet_server_addr()') == "$edge_ip" ]]
+    [[ $(guest 22222 'docker exec -u postgres starry-postgres-app psql -X -d remote_db -Atqc "SELECT value FROM retained"') == 84 ]]
+    "$starry" -c "$pg_config" db connect edge remote_db --command 'SELECT value FROM retained' | grep -qw 84
+    if "$starry" -c "$pg_config" db connect edge remote_db --command 'DELETE FROM retained'; then
+        echo "The manual reader unexpectedly wrote to the database" >&2
+        exit 1
+    fi
+    "$starry" -c "$pg_config" db export edge remote_db "$work/remote-db.dump"
+    test -s "$work/remote-db.dump"
+}
+
 echo "Waiting for Ubuntu and Debian guests"
 ready 22221
 ready 22222
@@ -139,6 +220,12 @@ hosts:
   edge: {address: 127.0.0.1, ssh: {login: starry, port: 22221, key: "$key"}}
   app: {address: 127.0.0.1, ssh: {login: starry, port: 22222, key: "$key"}}
 EOF
+
+if [[ ${2:-all} == postgres ]]; then
+    postgres_checks
+    echo "All QEMU PostgreSQL checks passed"
+    exit 0
+fi
 
 echo "Testing agent installation and Unix socket requests over SSH"
 "$starry" -c "$config" agent deploy edge --agent-bin "$(dirname "$starry")/starry-agent"
@@ -376,76 +463,5 @@ for attempt in {1..45}; do
 done
 [[ $recovered == yes ]] || { echo "Ingress did not recover after the app node rebooted" >&2; exit 1; }
 
-echo "Testing routed container addresses and host-local PostgreSQL"
-pg_config="$work/postgres-config"
-mkdir "$pg_config"
-"$starry" -c "$config" config show --format json | jq '{hosts, network: {mesh: .network.mesh}}' > "$pg_config/starry.yaml"
-"$starry" -c "$pg_config" config set network.mesh.edge.container_prefix fd80:1:1::/48
-"$starry" -c "$pg_config" config set network.mesh.app.container_prefix fd80:1:2::/48
-export STARRY_MASTER_KEY=$("$starry" secret keygen)
-"$starry" -c "$pg_config" secret set LOCAL_PASSWORD 'fixture-local-:;@%$'
-"$starry" -c "$pg_config" secret set REMOTE_PASSWORD 'fixture-remote-:;@%$'
-"$starry" -c "$pg_config" config set services.local-client \
-    '{image: "postgres:17-bookworm", command: [sleep, infinity], x-starry: {hosts: [edge, app], database: {name: scratch, user: scratch_role, password: "!enc.LOCAL_PASSWORD"}}}'
-"$starry" -c "$pg_config" config set services.remote-client \
-    '{image: "postgres:17-bookworm", command: [sleep, infinity], x-starry: {hosts: [edge], database: {instance: app, name: remote_db, user: remote_role, password: "!enc.REMOTE_PASSWORD", extensions: []}}}'
-"$starry" -c "$pg_config" config validate
-for node in edge app; do
-    "$starry" -c "$pg_config" network up "$node"
-    "$starry" -c "$pg_config" network private-up "$node"
-done
-"$starry" -c "$pg_config" db up edge
-"$starry" -c "$pg_config" db up app
-for node in edge app; do
-    token=$("$starry" -c "$pg_config" docker plan "$node" --project postgres-fixture | awk '/^plan / { print $2 }')
-    "$starry" -c "$pg_config" docker apply "$node" --project postgres-fixture --expect-plan "$token"
-done
-pg_query() {
-    local port=$1 container=$2 query=$3
-    guest "$port" "docker exec $container sh -c 'psql \"\$DatabaseConnection\" -Atqc \"\$1\"' -- '$query'"
-}
-edge_ip=$(pg_query 22221 postgres-fixture-local-client-1 'SELECT inet_server_addr()')
-app_ip=$(pg_query 22222 postgres-fixture-local-client-1 'SELECT inet_server_addr()')
-remote_ip=$(pg_query 22221 postgres-fixture-remote-client-1 'SELECT inet_server_addr()')
-[[ $edge_ip == fd80:1:1:* && $app_ip == fd80:1:2:* && $remote_ip == "$app_ip" ]]
-[[ $(pg_query 22221 postgres-fixture-remote-client-1 'SELECT inet_client_addr()') == fd80:1:1:* ]]
-[[ -z $(guest 22222 'docker port starry-postgres-app') ]]
-if pg_query 22221 postgres-fixture-remote-client-1 '\connect scratch'; then
-    echo "A PostgreSQL role unexpectedly connected to another database" >&2
-    exit 1
-fi
-if guest 22221 "docker exec postgres-fixture-remote-client-1 sh -c 'uri=\$(printf \"%s\" \"\$DatabaseConnection\" | sed \"s/sslmode=verify-full/sslmode=disable/\"); psql \"\$uri\" -w -c \"SELECT 1\"'"; then
-    echo "PostgreSQL unexpectedly allowed a connection without TLS" >&2
-    exit 1
-fi
-[[ $(pg_query 22222 postgres-fixture-local-client-1 'SELECT count(*) FROM pg_extension') == 4 ]]
-pg_query 22222 postgres-fixture-local-client-1 'CREATE TABLE retained AS SELECT 42 AS value'
-"$starry" -c "$pg_config" db up app
-[[ $(pg_query 22222 postgres-fixture-local-client-1 'SELECT value FROM retained') == 42 ]]
-
-echo "Testing planned database migration, recovery on failure, and read-only access"
-pg_query 22221 postgres-fixture-remote-client-1 'CREATE TABLE retained AS SELECT 84 AS value'
-"$starry" -c "$pg_config" config set services.remote-client.x-starry.database.instance edge
-"$starry" -c "$pg_config" db up edge
-guest 22221 'docker exec -u postgres starry-postgres-edge psql -X -d remote_db -c "CREATE TABLE migration_obstacle (id integer)"'
-token=$("$starry" -c "$pg_config" db migrate remote-client --from app --project postgres-fixture | awk '/^plan / { print $2 }')
-if "$starry" -c "$pg_config" db migrate remote-client --from app --project postgres-fixture --expect-plan "$token"; then
-    echo "Migration unexpectedly replaced a non-empty database" >&2
-    exit 1
-fi
-[[ $(pg_query 22221 postgres-fixture-remote-client-1 'SELECT value FROM retained') == 84 ]]
-[[ $(pg_query 22221 postgres-fixture-remote-client-1 'SELECT inet_server_addr()') == "$app_ip" ]]
-guest 22221 'docker exec -u postgres starry-postgres-edge psql -X -d remote_db -c "DROP TABLE migration_obstacle"'
-token=$("$starry" -c "$pg_config" db migrate remote-client --from app --project postgres-fixture | awk '/^plan / { print $2 }')
-"$starry" -c "$pg_config" db migrate remote-client --from app --project postgres-fixture --expect-plan "$token"
-[[ $(pg_query 22221 postgres-fixture-remote-client-1 'SELECT value FROM retained') == 84 ]]
-[[ $(pg_query 22221 postgres-fixture-remote-client-1 'SELECT inet_server_addr()') == "$edge_ip" ]]
-[[ $(guest 22222 'docker exec -u postgres starry-postgres-app psql -X -d remote_db -Atqc "SELECT value FROM retained"') == 84 ]]
-"$starry" -c "$pg_config" db connect edge remote_db --command 'SELECT value FROM retained' | grep -qw 84
-if "$starry" -c "$pg_config" db connect edge remote_db --command 'DELETE FROM retained'; then
-    echo "The manual reader unexpectedly wrote to the database" >&2
-    exit 1
-fi
-"$starry" -c "$pg_config" db export edge remote_db "$work/remote-db.dump"
-test -s "$work/remote-db.dump"
+postgres_checks
 echo "All QEMU fleet checks passed"

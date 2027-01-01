@@ -2,6 +2,14 @@ name: QEMU fleet integration
 
 on:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: QEMU scenarios to run
+        type: choice
+        default: all
+        options:
+          - all
+          - postgres
 
 permissions:
   contents: read
@@ -17,7 +25,9 @@ jobs:
       - run: cargo build --locked
       - run: cargo test --workspace --locked
       - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils cloud-image-utils
-      - run: bash scripts/test-qemu.sh target/debug/starry
+      - run: bash scripts/test-qemu.sh target/debug/starry "$STARRY_QEMU_SUITE"
+        env:
+          STARRY_QEMU_SUITE: ${{ inputs.suite }}
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
