@@ -82,6 +82,9 @@ enum DockerAction {
         /// Explicitly review replacement of one adopted service
         #[arg(long)]
         replace_adopted: Option<String>,
+        /// Include the installed Compose agent's configuration in the plan
+        #[arg(long, conflicts_with = "replace_adopted")]
+        sync_agent: bool,
     },
     /// Apply a previously reviewed plan to a host
     Apply {
@@ -95,6 +98,9 @@ enum DockerAction {
         /// Replace the adopted service selected in the reviewed plan
         #[arg(long)]
         replace_adopted: Option<String>,
+        /// Commit the healthy configuration to the installed Compose agent
+        #[arg(long, conflicts_with = "replace_adopted")]
+        sync_agent: bool,
     },
     /// Start services on a host over SSH using Docker Compose
     Up {
@@ -239,12 +245,18 @@ pub fn run(
             path,
             project,
             replace_adopted,
+            sync_agent,
         } => {
             validate_project(&project)?;
             let config = StarryConfig::from_value(&load_tree(&path)?)?;
             let yaml = serde_yaml_ng::to_string(&config.compose_for_runtime(&host)?)?;
             let mut command = ssh(&config.hosts[&host], &path)?;
-            command.arg(plan_command(&project, "", replace_adopted.as_deref())?);
+            command.arg(plan_command(
+                &project,
+                "",
+                replace_adopted.as_deref(),
+                sync_agent,
+            )?);
             apply(&mut command, &yaml)?;
         }
         DockerAction::Apply {
@@ -253,6 +265,7 @@ pub fn run(
             project,
             expect_plan,
             replace_adopted,
+            sync_agent,
         } => {
             validate_project(&project)?;
             if expect_plan.len() != 64 || !expect_plan.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -266,6 +279,7 @@ pub fn run(
                 &project,
                 &expect_plan,
                 replace_adopted.as_deref(),
+                sync_agent,
             )?);
             apply(&mut command, &yaml)?;
         }
@@ -292,6 +306,7 @@ fn plan_command(
     project: &str,
     token: &str,
     replacement: Option<&str>,
+    sync_agent: bool,
 ) -> Result<String, &'static str> {
     let service = replacement.unwrap_or_default();
     if replacement.is_some() {
@@ -299,8 +314,9 @@ fn plan_command(
     }
     let adopted = format!("/var/lib/starry/adopted-{project}");
     let ordinary = format!("sh -c '{PLAN_SCRIPT}' -- {project} '{token}'");
-    let managed = privileged_script(PLAN_SCRIPT, &[project, token, service]);
-    if replacement.is_some() {
+    let sync = if sync_agent { "yes" } else { "no" };
+    let managed = privileged_script(PLAN_SCRIPT, &[project, token, service, sync]);
+    if replacement.is_some() || sync_agent {
         Ok(managed)
     } else {
         Ok(format!(
@@ -314,15 +330,26 @@ set -eu
 project=$1
 expected=${2:-}
 replacement=${3:-}
+sync=${4:-no}
 registry=/var/lib/starry/adopted-$project
 if [ -d "$registry" ]; then
     exec 8<"$registry"
-    flock -n 8 || { echo "Another adoption operation is running" >&2; exit 1; }
+    flock -w 60 8 || { echo "Another project operation is running" >&2; exit 1; }
+fi
+workdir=$PWD
+agent_hash=
+if [ "$sync" = yes ]; then
+    workdir=/etc/starry/$project
+    [ -d "$registry" ] && [ -f "$workdir/reconcile-lock" ] && [ -f "$workdir/compose.yaml" ] || {
+        echo "Install or upgrade the Compose agent before using --sync-agent" >&2
+        exit 1
+    }
+    agent_hash=$(sha256sum < "$workdir/compose.yaml")
 fi
 manifest=$(mktemp)
 trap "rm -f -- \"$manifest\"" EXIT
 cat > "$manifest"
-compose() { docker compose --project-directory "$PWD" --project-name "$project" -f "$manifest" "$@"; }
+compose() { docker compose --project-directory "$workdir" --project-name "$project" -f "$manifest" "$@"; }
 desired=$(compose config --hash "*")
 observed=$(docker ps -a --filter "label=com.docker.compose.project=$project" --format "{{.Label \"com.docker.compose.service\"}} {{.Label \"com.docker.compose.config-hash\"}} {{.State}} {{.ID}}")
 observed=$(printf "%s\n" "$observed" | LC_ALL=C sort)
@@ -343,7 +370,8 @@ if [ -n "$replacement" ]; then
     [ -z "$existing" ] || { echo "A Compose container already exists for the replacement" >&2; exit 1; }
 fi
 manifest_hash=$(sha256sum < "$manifest")
-token=$(printf "%s\n" "$project" "$manifest_hash" "$desired" "$observed" "$adopted" "$replacement" | sha256sum)
+[ "$sync" = no ] || [ -z "$adopted" ] || { echo "Replace remaining adopted containers before syncing the agent" >&2; exit 1; }
+token=$(printf "%s\n" "$project" "$manifest_hash" "$desired" "$observed" "$adopted" "$replacement" "$sync" "$agent_hash" | sha256sum)
 token=${token%% *}
 if [ -n "$expected" ]; then
     [ "$expected" = "$token" ] || { echo "Plan has changed; run docker plan again" >&2; exit 1; }
@@ -425,15 +453,20 @@ EOF
     fi
     umask 077
     state="$HOME/.local/state/starry/$project"
+    last_good="$state/last-good.yaml"
+    if [ "$sync" = yes ]; then
+        state=$workdir
+        last_good="$state/compose.yaml"
+    fi
     mkdir -p "$state"
     staged=$(mktemp "$state/.manifest.XXXXXX")
     trap "rm -f -- \"$manifest\" \"$staged\"" EXIT
     cat "$manifest" > "$staged"
-    if compose up --detach --wait --wait-timeout 60; then
-        mv -f -- "$staged" "$state/last-good.yaml"
-    elif [ -f "$state/last-good.yaml" ]; then
+    if compose up --detach --wait --wait-timeout 60 && mv -f -- "$staged" "$last_good"; then
+        exit 0
+    elif [ -f "$last_good" ]; then
         echo "Apply failed; restoring the last successful Compose configuration" >&2
-        if ! docker compose --project-directory "$PWD" --project-name "$project" -f "$state/last-good.yaml" up --detach --wait --wait-timeout 60; then
+        if ! docker compose --project-directory "$workdir" --project-name "$project" -f "$last_good" up --detach --wait --wait-timeout 60; then
             echo "Rollback failed; manual recovery is required" >&2
         fi
         exit 1
@@ -441,7 +474,6 @@ EOF
         echo "Apply failed; no previous successful Compose configuration is available" >&2
         exit 1
     fi
-    exit 0
 fi
 printf "%s\n" "$desired" | while read -r service hash; do
     [ -n "$service" ] || continue
@@ -517,31 +549,41 @@ trap "rm -f -- \"$temporary\"" EXIT
 cat > "$temporary"
 "$docker" compose --project-name "$project" -f "$temporary" config --quiet
 mv -f -- "$temporary" "$directory/compose.yaml"
-exec 8<&-
 unit=starry-docker-$project
+mkdir -p /usr/local/libexec
+runner=/usr/local/libexec/$unit
+cat > "$runner" <<EOF
+#!/bin/sh
+set -eu
+exec 8<"$registry"
+flock -n 8 || exit 0
+"$docker" compose --project-name "$project" -f "$directory/compose.yaml" pull --ignore-pull-failures || true
+"$docker" compose --project-name "$project" -f "$directory/compose.yaml" up -d --pull never
+EOF
+chmod 755 "$runner"
 if [ "$init" = openrc ]; then
-    mkdir -p /usr/local/libexec
-    runner=/usr/local/libexec/$unit
-    cat > "$runner" <<EOF
+    loop=$runner-loop
+    cat > "$loop" <<EOF
 #!/bin/sh
 while :; do
-    "$docker" compose --project-name "$project" -f "$directory/compose.yaml" pull --ignore-pull-failures
-    "$docker" compose --project-name "$project" -f "$directory/compose.yaml" up -d --pull never
+    "$runner"
     sleep "$interval"
 done
 EOF
-    chmod 755 "$runner"
+    chmod 755 "$loop"
     cat > "/etc/init.d/$unit" <<EOF
 #!/sbin/openrc-run
 description="Reconcile Starry Docker services ($project)"
 supervisor=supervise-daemon
 respawn_delay=5
-command="$runner"
+command="$loop"
 depend() { need docker; use net; }
 EOF
     chmod 755 "/etc/init.d/$unit"
     rc-update add "$unit" default
+    exec 8<&-
     rc-service "$unit" restart
+    touch "$directory/reconcile-lock"
     exit
 fi
 cat > "/etc/systemd/system/$unit.service" <<EOF
@@ -552,8 +594,7 @@ Requires=docker.service
 
 [Service]
 Type=oneshot
-ExecStartPre=-$docker compose --project-name $project -f $directory/compose.yaml pull --ignore-pull-failures
-ExecStart=$docker compose --project-name $project -f $directory/compose.yaml up -d --pull never
+ExecStart=$runner
 EOF
 cat > "/etc/systemd/system/$unit.timer" <<EOF
 [Unit]
@@ -568,8 +609,10 @@ WantedBy=timers.target
 EOF
 systemctl daemon-reload
 systemctl enable "$unit.timer"
+exec 8<&-
 systemctl restart "$unit.timer"
 systemctl start "$unit.service"
+touch "$directory/reconcile-lock"
 "#;
 
 fn validate_token(value: &str) -> Result<(), &'static str> {

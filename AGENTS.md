@@ -14,7 +14,7 @@
 - `crates/starry-core` contains the configuration loader, typed schema, Compose rendering, and network model.
 - `crates/starry-core/src/tree.rs`, `config.rs`, `network.rs`, and `firewall.rs` define the configuration contract. Check those files before updating examples.
 - `crates/starry-agent` contains the Linux service, Unix socket protocol, and Rama listeners. The Docker reconciliation timer is installed by the CLI.
-- `scripts/apply-revision.sh` applies a committed configuration snapshot to one host and project. Its inputs are a Starry binary, a Git repository, a revision, a host, and a Compose project. Use `--agent-interval` to submit the same snapshot to the Compose reconciler.
+- `scripts/apply-revision.sh` applies a committed configuration snapshot to one host and project. Its inputs are a Starry binary, a Git repository, a revision, a host, and a Compose project. Use `--sync-agent` to commit the healthy snapshot under the same lock as the installed Compose reconciler.
 - `scripts/test-qemu.sh` and `.github/workflows/qemu.yml` exercise the two-VM fixture.
 
 ## Verification

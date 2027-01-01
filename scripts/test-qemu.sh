@@ -294,13 +294,25 @@ initial_revision=$(git -C "$config" rev-parse HEAD)
 "$starry" -c "$config" config set services.web.labels '{starry.fixture.revision: second}'
 git -C "$config" add -- starry.yaml
 git -C "$config" -c user.name='Starry fixture' -c user.email='fixture@example.invalid' commit -qm 'Fixture deployment update'
-bash scripts/apply-revision.sh "$starry" "$config" HEAD app starry --agent-interval 5
+bash scripts/apply-revision.sh "$starry" "$config" HEAD app starry --sync-agent
 guest 22222 'sudo systemctl start starry-docker-starry.service'
 [[ $(guest 22222 'docker inspect --format "{{index .Config.Labels \"starry.fixture.revision\"}}" starry-web-1') == second ]]
-bash scripts/apply-revision.sh "$starry" "$config" "$initial_revision" app starry --agent-interval 5
+previous_healthcheck=$(guest 22222 'docker inspect --format "{{json .Config.Healthcheck}}" starry-web-1')
+"$starry" -c "$config" config set services.web.healthcheck '{test: [CMD, "false"], interval: 1s, retries: 1}'
+git -C "$config" add -- starry.yaml
+git -C "$config" -c user.name='Starry fixture' -c user.email='fixture@example.invalid' commit -qm 'Unhealthy deployment'
+if bash scripts/apply-revision.sh "$starry" "$config" HEAD app starry --sync-agent; then
+    echo "GitOps applied a revision that failed its health check" >&2
+    exit 1
+fi
+guest 22222 'sudo systemctl start starry-docker-starry.service'
+[[ $(guest 22222 'docker inspect --format "{{index .Config.Labels \"starry.fixture.revision\"}}" starry-web-1') == second ]]
+[[ $(guest 22222 'docker inspect --format "{{json .Config.Healthcheck}}" starry-web-1') == "$previous_healthcheck" ]]
+bash scripts/apply-revision.sh "$starry" "$config" "$initial_revision" app starry --sync-agent
 guest 22222 'sudo systemctl start starry-docker-starry.service'
 [[ -z $(guest 22222 'docker inspect --format "{{index .Config.Labels \"starry.fixture.revision\"}}" starry-web-1') ]]
 "$starry" -c "$config" config rm services.web.labels
+"$starry" -c "$config" config rm services.web.healthcheck
 
 echo "Testing explicit replacement of the adopted container"
 "$starry" docker import app "$config" --write --container legacy
