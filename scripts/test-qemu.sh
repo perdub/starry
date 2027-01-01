@@ -290,7 +290,17 @@ echo "Testing apply of an exact Git revision"
 git -C "$config" init -q
 git -C "$config" add -- starry.yaml network.yaml
 git -C "$config" -c user.name='Starry fixture' -c user.email='fixture@example.invalid' commit -qm 'Fixture deployment'
-bash scripts/apply-revision.sh "$starry" "$config" HEAD app starry
+initial_revision=$(git -C "$config" rev-parse HEAD)
+"$starry" -c "$config" config set services.web.labels '{starry.fixture.revision: second}'
+git -C "$config" add -- starry.yaml
+git -C "$config" -c user.name='Starry fixture' -c user.email='fixture@example.invalid' commit -qm 'Fixture deployment update'
+bash scripts/apply-revision.sh "$starry" "$config" HEAD app starry --agent-interval 5
+guest 22222 'sudo systemctl start starry-docker-starry.service'
+[[ $(guest 22222 'docker inspect --format "{{index .Config.Labels \"starry.fixture.revision\"}}" starry-web-1') == second ]]
+bash scripts/apply-revision.sh "$starry" "$config" "$initial_revision" app starry --agent-interval 5
+guest 22222 'sudo systemctl start starry-docker-starry.service'
+[[ -z $(guest 22222 'docker inspect --format "{{index .Config.Labels \"starry.fixture.revision\"}}" starry-web-1') ]]
+"$starry" -c "$config" config rm services.web.labels
 
 echo "Testing explicit replacement of the adopted container"
 "$starry" docker import app "$config" --write --container legacy

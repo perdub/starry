@@ -10,10 +10,13 @@
 ## Repository layout
 
 - `crates/starry-cli` contains commands, SSH orchestration, and deployment.
+- `crates/starry-cli/src/cli/docker.rs` contains Docker plan, apply, adoption, and Compose service installation. Docker inventory conversion lives in `crates/starry-cli/src/cli/docker/import.rs`.
 - `crates/starry-core` contains the configuration loader, typed schema, Compose rendering, and network model.
-- `crates/starry-agent` contains the Linux service and Unix socket protocol.
+- `crates/starry-core/src/tree.rs`, `config.rs`, `network.rs`, and `firewall.rs` define the configuration contract. Check those files before updating examples.
+- `crates/starry-agent` contains the Linux service, Unix socket protocol, and Rama listeners. The Docker reconciliation timer is installed by the CLI.
+- `scripts/apply-revision.sh` applies a committed configuration snapshot to one host and project. Its inputs are a Starry binary, a Git repository, a revision, a host, and a Compose project. Use `--agent-interval` to submit the same snapshot to the Compose reconciler.
 - `scripts/test-qemu.sh` and `.github/workflows/qemu.yml` exercise the two-VM fixture.
 
 ## Verification
 
-Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked` with current stable Rust. SSH tests require OpenSSH. For changes to provisioning, Compose reconciliation, networking, or GitOps, run the QEMU workflow and record the run URL and observed result in `PLAN.md`. Use a separate GitHub ref for acceptance while `dev` publishes releases. A partial run does not count as acceptance.
+Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked` with current stable Rust. SSH tests require OpenSSH. For changes to provisioning, Compose reconciliation, networking, or GitOps, dispatch `qemu.yml` from a separate acceptance ref. The workflow provisions Ubuntu and Debian guests and generates temporary SSH credentials on the GitHub runner. Record the tested commit, run URL, and observed result in `PLAN.md`. The `dev` push workflow publishes releases. A partial run does not count as acceptance.
