@@ -307,6 +307,23 @@ token=$("$starry" docker plan app "$config" --project adopted-fixture --replace-
 "$starry" docker apply app "$config" --project adopted-fixture --replace-adopted legacy --expect-plan "$token"
 [[ $(guest 22222 'docker inspect --format "{{.State.Status}}" legacy') == exited ]]
 [[ $(guest 22222 'docker exec adopted-fixture-legacy-1 cat /var/cache/nginx/starry-test') == retained ]]
+echo "Testing agent recovery after an adopted service transitions to Compose"
+adopted_config="$work/adopted-config"
+mkdir "$adopted_config"
+"$starry" -c "$config" config show --format json |
+    jq '{hosts: {app: .hosts.app}, services: {legacy: .services.legacy}, volumes: .volumes}' > "$adopted_config/starry.yaml"
+"$starry" -c "$adopted_config" docker install-agent app --project adopted-fixture --interval 5
+replacement_id=$(guest 22222 'docker inspect --format "{{.Id}}" adopted-fixture-legacy-1')
+guest 22222 'docker rm -f adopted-fixture-legacy-1'
+recovered_id=
+for attempt in {1..30}; do
+    recovered_id=$(guest 22222 'docker inspect --format "{{.Id}} {{.State.Running}}" adopted-fixture-legacy-1' 2>/dev/null || true)
+    if [[ $recovered_id == *' true' ]]; then break; fi
+    sleep 2
+done
+[[ $recovered_id == *' true' && ${recovered_id%% *} != "$replacement_id" ]]
+[[ $(guest 22222 'docker exec adopted-fixture-legacy-1 cat /var/cache/nginx/starry-test') == retained ]]
+[[ $(guest 22222 'docker inspect --format "{{.Id}} {{.State.Status}}" legacy') == "${legacy_before%% *} exited" ]]
 "$starry" -c "$config" config rm services.legacy
 
 echo "Testing recovery after Debian reboots"

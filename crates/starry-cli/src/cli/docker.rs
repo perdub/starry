@@ -280,7 +280,7 @@ pub fn run(
             validate_project(&project)?;
             let mut command = ssh(target, &path)?;
             command.arg(format!(
-                "if [ -d /var/lib/starry/adopted-{project} ]; then echo 'Project has adopted containers; Compose up is disabled for this project' >&2; exit 1; fi; docker compose --project-name {project} -f - up -d"
+                "for entry in /var/lib/starry/adopted-{project}/*; do if [ -f \"$entry\" ]; then echo 'Project has adopted containers; use docker apply' >&2; exit 1; fi; done; docker compose --project-name {project} -f - up -d"
             ));
             apply(&mut command, &yaml)?;
         }
@@ -304,7 +304,7 @@ fn plan_command(
         Ok(managed)
     } else {
         Ok(format!(
-            "if [ -d {adopted} ]; then {managed}; else {ordinary}; fi"
+            "for entry in {adopted}/*; do if [ -f \"$entry\" ]; then {managed}; exit $?; fi; done; {ordinary}"
         ))
     }
 }
@@ -455,15 +455,15 @@ printf "plan %s\n" "$token"
 const ADOPT_SCRIPT: &str = r#"
 set -eu
 project=$1 service=$2 source=$3
+directory=/var/lib/starry/adopted-$project
+install -d -m 755 /var/lib/starry "$directory"
+exec 8<"$directory"
+flock -n 8 || { echo "Another adoption operation is running" >&2; exit 1; }
 [ ! -e "/etc/starry/$project/compose.yaml" ] || {
     echo "Disable and remove the existing Compose agent configuration before adoption" >&2
     exit 1
 }
 id=$(docker container inspect --format "{{.Id}}" "$source")
-directory=/var/lib/starry/adopted-$project
-install -d -m 755 /var/lib/starry "$directory"
-exec 8<"$directory"
-flock -n 8 || { echo "Another adoption operation is running" >&2; exit 1; }
 temporary=$(mktemp "$directory/.entry.XXXXXX")
 trap "rm -f -- \"$temporary\"" EXIT
 printf "%s\n" "$id" > "$temporary"
@@ -479,10 +479,16 @@ printf "Adopted %s as %s without restarting it\n" "$id" "$service"
 const INSTALL_AGENT_SCRIPT: &str = r#"
 set -eu
 project=$1 interval=$2
-[ ! -d "/var/lib/starry/adopted-$project" ] || {
-    echo "Project has adopted containers; Compose agent installation is disabled for this project" >&2
-    exit 1
-}
+registry=/var/lib/starry/adopted-$project
+install -d -m 755 /var/lib/starry "$registry"
+exec 8<"$registry"
+flock -n 8 || { echo "Another adoption operation is running" >&2; exit 1; }
+for entry in "$registry"/*; do
+    if [ -f "$entry" ]; then
+        echo "Replace remaining adopted containers before installing the Compose agent" >&2
+        exit 1
+    fi
+done
 if [ -d /run/systemd/system ]; then
     init=systemd
 elif command -v rc-service >/dev/null && command -v supervise-daemon >/dev/null; then
@@ -501,6 +507,7 @@ trap "rm -f -- \"$temporary\"" EXIT
 cat > "$temporary"
 "$docker" compose --project-name "$project" -f "$temporary" config --quiet
 mv -f -- "$temporary" "$directory/compose.yaml"
+exec 8<&-
 unit=starry-docker-$project
 if [ "$init" = openrc ]; then
     mkdir -p /usr/local/libexec
@@ -587,17 +594,23 @@ fn run_agent(
     once: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     validate_project(project)?;
-    if Path::new("/var/lib/starry")
-        .join(format!("adopted-{project}"))
-        .is_dir()
-    {
-        return Err(
-            "Project has adopted containers; Compose reconciliation is disabled for this project"
-                .into(),
-        );
-    }
     loop {
         let result = (|| {
+            let registry = Path::new("/var/lib/starry").join(format!("adopted-{project}"));
+            match std::fs::read_dir(registry) {
+                Ok(entries) => {
+                    for entry in entries {
+                        let entry = entry?;
+                        if !entry.file_name().to_string_lossy().starts_with('.')
+                            && entry.file_type()?.is_file()
+                        {
+                            return Err("Project has adopted containers; use docker apply".into());
+                        }
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
             let config = StarryConfig::from_value(&load_tree(path)?)?;
             let yaml = serde_yaml_ng::to_string(&config.compose_for_runtime(host)?)?;
             let project_arg = format!("--project-name={project}");
