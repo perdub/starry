@@ -256,6 +256,7 @@ pub fn run(
                 "",
                 replace_adopted.as_deref(),
                 sync_agent,
+                "",
             )?);
             apply(&mut command, &yaml)?;
         }
@@ -280,6 +281,7 @@ pub fn run(
                 &expect_plan,
                 replace_adopted.as_deref(),
                 sync_agent,
+                "",
             )?);
             apply(&mut command, &yaml)?;
         }
@@ -294,7 +296,7 @@ pub fn run(
             validate_project(&project)?;
             let mut command = ssh(target, &path)?;
             command.arg(format!(
-                "for entry in /var/lib/starry/adopted-{project}/*; do if [ -f \"$entry\" ]; then echo 'Project has adopted containers; use docker apply' >&2; exit 1; fi; done; docker compose --project-name {project} -f - up -d"
+                "if [ -d /var/lib/starry/migrations/{project} ]; then echo 'Project has a pending database migration' >&2; exit 1; fi; for entry in /var/lib/starry/adopted-{project}/*; do if [ -f \"$entry\" ]; then echo 'Project has adopted containers; use docker apply' >&2; exit 1; fi; done; docker compose --project-name {project} -f - up -d"
             ));
             apply(&mut command, &yaml)?;
         }
@@ -307,15 +309,21 @@ pub(super) fn plan_command(
     token: &str,
     replacement: Option<&str>,
     sync_agent: bool,
+    migration: &str,
 ) -> Result<String, &'static str> {
     let service = replacement.unwrap_or_default();
     if replacement.is_some() {
         validate_token(service)?;
     }
+    if !migration.is_empty()
+        && (migration.len() != 64 || !migration.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err("Invalid database migration token");
+    }
     let adopted = format!("/var/lib/starry/adopted-{project}");
-    let ordinary = format!("sh -c '{PLAN_SCRIPT}' -- {project} '{token}'");
+    let ordinary = format!("sh -c '{PLAN_SCRIPT}' -- {project} '{token}' '' no '{migration}'");
     let sync = if sync_agent { "yes" } else { "no" };
-    let managed = privileged_script(PLAN_SCRIPT, &[project, token, service, sync]);
+    let managed = privileged_script(PLAN_SCRIPT, &[project, token, service, sync, migration]);
     if replacement.is_some() || sync_agent {
         Ok(managed)
     } else {
@@ -331,10 +339,17 @@ project=$1
 expected=${2:-}
 replacement=${3:-}
 sync=${4:-no}
+migration=${5:-}
 registry=/var/lib/starry/adopted-$project
 if [ -d "$registry" ]; then
     exec 8<"$registry"
     flock -w 60 8 || { echo "Another project operation is running" >&2; exit 1; }
+fi
+pending=/var/lib/starry/migrations/$project
+if [ -d "$pending" ]; then
+    [ -n "$migration" ] && [ "$(cat "$pending/plan")" = "$migration" ] || {
+        echo "Project has a pending database migration" >&2; exit 1;
+    }
 fi
 workdir=$PWD
 agent_hash=
@@ -525,6 +540,9 @@ registry=/var/lib/starry/adopted-$project
 install -d -m 755 /var/lib/starry "$registry"
 exec 8<"$registry"
 flock -n 8 || { echo "Another adoption operation is running" >&2; exit 1; }
+[ ! -d "/var/lib/starry/migrations/$project" ] || {
+    echo "Project has a pending database migration" >&2; exit 1;
+}
 for entry in "$registry"/*; do
     if [ -f "$entry" ]; then
         echo "Replace remaining adopted containers before installing the Compose agent" >&2
@@ -557,6 +575,7 @@ cat > "$runner" <<EOF
 set -eu
 exec 8<"$registry"
 flock -n 8 || exit 0
+[ ! -d "/var/lib/starry/migrations/$project" ] || exit 0
 "$docker" compose --project-name "$project" -f "$directory/compose.yaml" pull --ignore-pull-failures || true
 "$docker" compose --project-name "$project" -f "$directory/compose.yaml" up -d --pull never
 EOF

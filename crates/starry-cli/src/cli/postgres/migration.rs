@@ -116,12 +116,12 @@ pub(super) fn run(
         // After this boundary, the destination may accept new writes.
         switched = true;
         let sync = app.capture(AGENT, &[], "")?.trim() == "yes";
-        let plan = app.capture_plan("", sync, &to)?;
+        let plan = app.capture_plan("", sync, token, &to)?;
         let hash = plan
             .lines()
             .find_map(|line| line.strip_prefix("plan "))
             .ok_or("Invalid Compose plan")?;
-        app.capture_plan(hash, sync, &to)?;
+        app.capture_plan(hash, sync, token, &to)?;
         app.execute(END, &[], "")?;
         Ok(())
     })();
@@ -198,9 +198,21 @@ impl App<'_> {
         docker::apply(&mut command, input)
     }
 
-    fn capture_plan(&self, token: &str, sync: bool, input: &str) -> Result<String, Error> {
+    fn capture_plan(
+        &self,
+        token: &str,
+        sync: bool,
+        migration: &str,
+        input: &str,
+    ) -> Result<String, Error> {
         let mut command = docker::ssh(&self.config.hosts[self.host], self.path)?;
-        command.arg(docker::plan_command(self.project, token, None, sync)?);
+        command.arg(docker::plan_command(
+            self.project,
+            token,
+            None,
+            sync,
+            migration,
+        )?);
         output(&mut command, input)
     }
 }
@@ -233,22 +245,26 @@ test -n "$observed" || { echo "No existing Compose service to migrate" >&2; exit
 
 const BEGIN: &str = r#"
 set -eu
-if [ -d "/var/lib/starry/adopted-$1" ]; then
-    for item in "/var/lib/starry/adopted-$1/"*; do
-        [ ! -f "$item" ] || { echo "Replace adopted services before migrating the database" >&2; exit 1; }
-    done
-fi
+umask 022
+registry=/var/lib/starry/adopted-$1
+install -d -m 755 "$registry"
+exec 8<"$registry"
+flock -w 60 8
+for item in "$registry/"*; do
+    [ ! -f "$item" ] || { echo "Replace adopted services before migrating the database" >&2; exit 1; }
+done
 unit=starry-docker-$1
 state=/var/lib/starry/migrations/$1
-install -d -m 700 /var/lib/starry/migrations
+install -d -m 755 /var/lib/starry/migrations
 if [ -f "/etc/starry/$1/compose.yaml" ]; then
     [ -d /run/systemd/system ] && [ -f "/etc/starry/$1/reconcile-lock" ] || {
         echo "Migration requires a compatible systemd Compose agent" >&2
         exit 1
     }
 fi
-mkdir -m 700 "$state" || { echo "A migration for this Compose project already exists" >&2; exit 1; }
+mkdir -m 755 "$state" || { echo "A migration for this Compose project already exists" >&2; exit 1; }
 printf "%s\n" "$3" > "$state/plan"
+exec 8<&-
 if [ -d /run/systemd/system ] && systemctl is-active --quiet "$unit.timer"; then
     touch "$state/resume-timer"
     if ! systemctl stop "$unit.timer" || ! systemctl start "$unit.service"; then
@@ -276,6 +292,17 @@ fi
 
 const FREEZE: &str = r#"
 admin -d postgres -v "db=$1" -v "login=$2" <<'SQL'
+SELECT NOT EXISTS (
+    SELECT FROM pg_roles
+    WHERE rolcanlogin AND NOT rolsuper AND rolname <> :'login'
+      AND rolname !~ '^starry_read_[a-f0-9]{24}$'
+      AND has_database_privilege(oid, :'db', 'CONNECT')
+) AS exclusive \gset
+\if :exclusive
+\else
+\echo Another login still has access to the source database. Stop external writers before moving it.
+SELECT 1 / 0;
+\endif
 ALTER ROLE :"login" NOLOGIN;
 SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = :'db';
 SELECT count(*) = 0 AS idle FROM pg_stat_activity WHERE datname = :'db' \gset

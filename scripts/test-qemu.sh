@@ -22,7 +22,11 @@ cleanup() {
     local status=$?
     if (( status != 0 )); then
         for port in 22221 22222; do
-            guest "$port" 'sudo docker ps -a; sudo wg show; sudo journalctl -n 100 --no-pager' \
+            guest "$port" 'sudo docker ps -a; sudo wg show; ip -6 route show; sudo nft list table inet starry_private;
+                for container in starry-private-dns starry-postgres-edge starry-postgres-app; do
+                    sudo docker logs --tail 50 "$container" 2>/dev/null || true
+                done
+                sudo journalctl -n 100 --no-pager' \
                 > "$work/guest-$port.log" 2>&1 || true
         done
     fi
@@ -405,6 +409,15 @@ app_ip=$(pg_query 22222 postgres-fixture-local-client-1 'SELECT inet_server_addr
 remote_ip=$(pg_query 22221 postgres-fixture-remote-client-1 'SELECT inet_server_addr()')
 [[ $edge_ip == fd80:1:1:* && $app_ip == fd80:1:2:* && $remote_ip == "$app_ip" ]]
 [[ $(pg_query 22221 postgres-fixture-remote-client-1 'SELECT inet_client_addr()') == fd80:1:1:* ]]
+[[ -z $(guest 22222 'docker port starry-postgres-app') ]]
+if pg_query 22221 postgres-fixture-remote-client-1 '\connect scratch'; then
+    echo "A PostgreSQL role unexpectedly connected to another database" >&2
+    exit 1
+fi
+if guest 22221 "docker exec postgres-fixture-remote-client-1 sh -c 'uri=\$(printf \"%s\" \"\$DatabaseConnection\" | sed \"s/sslmode=verify-full/sslmode=disable/\"); psql \"\$uri\" -w -c \"SELECT 1\"'"; then
+    echo "PostgreSQL unexpectedly allowed a connection without TLS" >&2
+    exit 1
+fi
 [[ $(pg_query 22222 postgres-fixture-local-client-1 'SELECT count(*) FROM pg_extension') == 4 ]]
 pg_query 22222 postgres-fixture-local-client-1 'CREATE TABLE retained AS SELECT 42 AS value'
 "$starry" -c "$pg_config" db up app

@@ -180,6 +180,8 @@ fi
 command -v nft >/dev/null
 install -d -m 755 /etc/starry
 cat > /etc/starry/private-forward.nft <<'EOF'
+table inet starry_private
+flush table inet starry_private
 table inet starry_private {
     chain forward {
         type filter hook forward priority -10; policy accept;
@@ -205,9 +207,7 @@ EOF
     systemctl daemon-reload
     systemctl enable starry-private-firewall.service
 fi
-if ! nft list table inet starry_private >/dev/null 2>&1; then
-    nft -f /etc/starry/private-forward.nft
-fi
+nft -f /etc/starry/private-forward.nft
 
 cat > "$state/Corefile" <<'EOF'
 starry:53 {

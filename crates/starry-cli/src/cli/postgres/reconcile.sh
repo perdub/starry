@@ -3,6 +3,16 @@ shift 2
 IFS= read -r password
 test -n "$password"
 reader="starry_read_$(printf "%s" "$database" | sha256sum | cut -c 1-24)"
+for extension do
+    available=$(admin -d postgres -At -v "extension=$extension" <<'SQL'
+SELECT EXISTS (SELECT FROM pg_available_extensions WHERE name = :'extension');
+SQL
+)
+    if [ "$available" != t ]; then
+        printf 'PostgreSQL extension %s is unavailable in the selected image\n' "$extension" >&2
+        exit 1
+    fi
+done
 admin -d postgres -v "db=$database" -v "login=$login" -v "reader=$reader" <<'SQL'
 SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION', :'login')
   WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'login') \gexec
