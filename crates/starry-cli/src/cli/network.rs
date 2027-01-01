@@ -13,6 +13,12 @@ pub struct NetworkArgs {
 
 #[derive(Debug, Subcommand)]
 enum Action {
+    /// Create the routed Docker network and refresh private DNS
+    PrivateUp {
+        host: String,
+        #[arg(default_value = ".")]
+        path: PathBuf,
+    },
     /// Validate or apply the explicit host input-port policy
     Firewall {
         host: String,
@@ -55,6 +61,7 @@ pub fn run(
         Action::Key { path, .. }
         | Action::Render { path, .. }
         | Action::Up { path, .. }
+        | Action::PrivateUp { path, .. }
         | Action::ProxyUp { path, .. }
         | Action::Firewall { path, .. } => path,
     };
@@ -65,12 +72,23 @@ pub fn run(
         Action::Key { host, path }
         | Action::Render { host, path }
         | Action::Up { host, path }
+        | Action::PrivateUp { host, path }
         | Action::ProxyUp { host, path }
         | Action::Firewall { host, path, .. } => (host, path),
     };
     let config = StarryConfig::from_value(&load_tree(path)?)?;
     let target = config.hosts.get(host).ok_or("Unknown host")?;
     match args.action {
+        Action::PrivateUp { .. } => {
+            let prefix = config
+                .private_prefix(host)?
+                .ok_or("Host has no container prefix")?;
+            let subnet = format!("{prefix}/64");
+            let dns = std::net::Ipv6Addr::from(u128::from(prefix) + 0x53).to_string();
+            let mut command = ssh(target, path)?;
+            command.arg(privileged_script(PRIVATE_UP_SCRIPT, &[&subnet, &dns]));
+            apply(&mut command, &config.private_dns_hosts()?)?;
+        }
         Action::Firewall { apply: change, .. } => {
             let policy = config
                 .network
@@ -123,6 +141,92 @@ pub fn run(
     }
     Ok(())
 }
+
+const PRIVATE_UP_SCRIPT: &str = r#"
+set -eu
+ip link show starry0 >/dev/null
+test "$(cat /proc/sys/net/ipv6/conf/all/forwarding)" = 1 || {
+    echo "Docker host must have IPv6 forwarding enabled" >&2; exit 1;
+}
+umask 022
+state=/var/lib/starry/private-dns
+install -d -m 755 "$state"
+exec 9>"$state/lock"
+flock -w 30 9
+subnet=$1 dns=$2
+network=starry-private
+container=starry-private-dns
+if docker network inspect "$network" >/dev/null 2>&1; then
+    actual=$(docker network inspect --format '{{index .Labels "starry.private"}} {{range .IPAM.Config}}{{.Subnet}}{{end}} {{index .Options "com.docker.network.bridge.name"}}' "$network")
+    [ "$actual" = "true $subnet starry-v6" ] || {
+        echo "Existing starry-private network does not match the requested prefix" >&2; exit 1;
+    }
+else
+    docker network create --label starry.private=true --driver bridge --ipv4=false --ipv6 --subnet "$subnet" \
+        --opt com.docker.network.bridge.name=starry-v6 \
+        --opt com.docker.network.bridge.gateway_mode_ipv6=nat-unprotected "$network" >/dev/null
+fi
+
+# Accept routed traffic into the private bridge solely from WireGuard.
+command -v nft >/dev/null
+install -d -m 755 /etc/starry
+cat > /etc/starry/private-forward.nft <<'EOF'
+table inet starry_private {
+    chain forward {
+        type filter hook forward priority -10; policy accept;
+        oifname "starry-v6" iifname != { "starry-v6", "starry0" } ct state new drop
+    }
+}
+EOF
+if [ -d /run/systemd/system ]; then
+    nft=$(command -v nft)
+    cat > /etc/systemd/system/starry-private-firewall.service <<EOF
+[Unit]
+Description=Protect the Starry private IPv6 bridge
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=true
+ExecStart=$nft -f /etc/starry/private-forward.nft
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable starry-private-firewall.service
+fi
+if ! nft list table inet starry_private >/dev/null 2>&1; then
+    nft -f /etc/starry/private-forward.nft
+fi
+
+cat > "$state/Corefile" <<'EOF'
+starry:53 {
+    errors
+    hosts /etc/starry-dns/hosts
+}
+.:53 {
+    errors
+    forward . /etc/resolv.conf
+}
+EOF
+staged=$(mktemp "$state/.hosts.XXXXXX")
+trap 'rm -f -- "$staged"' EXIT
+cat > "$staged"
+chmod 644 "$staged"
+mv -f -- "$staged" "$state/hosts"
+if docker container inspect "$container" >/dev/null 2>&1; then
+    owner=$(docker container inspect --format '{{index .Config.Labels "starry.private"}}' "$container")
+    [ "$owner" = true ] || { echo "Existing Starry DNS container is unmanaged" >&2; exit 1; }
+    docker start "$container" >/dev/null
+else
+    docker run --detach --name "$container" --label starry.private=true --restart unless-stopped \
+        --network "$network" --ip6 "$dns" \
+        --mount "type=bind,src=$state,dst=/etc/starry-dns,readonly" \
+        coredns/coredns:1.12.0 -conf /etc/starry-dns/Corefile >/dev/null
+fi
+test "$(docker container inspect --format '{{.State.Running}}' "$container")" = true
+"#;
 
 const INSTALL_PROXY: &str = r#"
 set -eu

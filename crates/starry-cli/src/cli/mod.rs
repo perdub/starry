@@ -7,6 +7,7 @@ pub mod init;
 pub mod mesh;
 pub mod network;
 mod network_firewall;
+mod postgres;
 pub mod secret;
 
 use std::path::PathBuf;
@@ -88,6 +89,8 @@ pub enum Commands {
     Docker(docker::DockerArgs),
     /// Configure and apply WireGuard network settings
     Network(network::NetworkArgs),
+    /// Manage PostgreSQL instances and databases
+    Db(postgres::PostgresArgs),
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -111,6 +114,7 @@ pub fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Commands::Mesh(args) => mesh::run(args, &ctx),
         Commands::Docker(args) => docker::run(args, &ctx),
         Commands::Network(args) => network::run(args, &ctx),
+        Commands::Db(args) => postgres::run(args, &ctx),
     }
 }
 

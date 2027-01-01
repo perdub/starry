@@ -106,11 +106,17 @@ provision() {
     guest "$1" 'sudo cloud-init status --wait && sudo sh -eu' <<'EOF'
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o Acquire::Languages=none update -q
-apt-get install -y -q --no-install-recommends docker.io wireguard-tools curl nftables iputils-ping
-install -d /usr/local/lib/docker/cli-plugins
-curl -fsSL --retry 3 https://github.com/docker/compose/releases/download/v2.35.1/docker-compose-linux-x86_64 \
-    -o /usr/local/lib/docker/cli-plugins/docker-compose
-chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose
+apt-get install -y -q --no-install-recommends ca-certificates wireguard-tools curl nftables iputils-ping openssl
+. /etc/os-release
+install -d -m 755 /etc/apt/keyrings
+curl -fsSL --retry 3 "https://download.docker.com/linux/$ID/gpg" -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+printf 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/%s %s stable\n' \
+    "$ID" "$VERSION_CODENAME" > /etc/apt/sources.list.d/docker.list
+apt-get -o Acquire::Languages=none update -q
+apt-get install -y -q --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin
+printf 'net.ipv6.conf.all.forwarding=1\n' > /etc/sysctl.d/90-starry-fixture.conf
+sysctl -p /etc/sysctl.d/90-starry-fixture.conf
 usermod -aG docker starry
 systemctl enable --now docker
 EOF
@@ -355,13 +361,51 @@ guest 22222 'sudo systemctl reboot' || true
 sleep 10
 ready 22222
 guest 22222 'systemctl is-enabled starry-docker-starry.timer && systemctl is-active starry-docker-starry.timer'
+recovered=no
 for attempt in {1..45}; do
     if curl --fail --silent --max-time 3 http://127.0.0.1:18080/ | grep -q 'Welcome to nginx'; then
         [[ $(guest 22222 'docker inspect --format "{{.State.Status}}" legacy') == exited ]]
-        echo "All QEMU fleet checks passed"
-        exit 0
+        recovered=yes
+        break
     fi
     sleep 2
 done
-echo "Ingress did not recover after the app node rebooted" >&2
-exit 1
+[[ $recovered == yes ]] || { echo "Ingress did not recover after the app node rebooted" >&2; exit 1; }
+
+echo "Testing routed container addresses and host-local PostgreSQL"
+pg_config="$work/postgres-config"
+mkdir "$pg_config"
+"$starry" -c "$config" config show --format json | jq '{hosts, network: {mesh: .network.mesh}}' > "$pg_config/starry.yaml"
+"$starry" -c "$pg_config" config set network.mesh.edge.container_prefix fd80:1:1::/48
+"$starry" -c "$pg_config" config set network.mesh.app.container_prefix fd80:1:2::/48
+export STARRY_MASTER_KEY=$("$starry" secret keygen)
+"$starry" -c "$pg_config" secret set LOCAL_PASSWORD 'fixture-local-:;@%$'
+"$starry" -c "$pg_config" secret set REMOTE_PASSWORD 'fixture-remote-:;@%$'
+"$starry" -c "$pg_config" config set services.local-client \
+    '{image: "postgres:17-bookworm", command: [sleep, infinity], x-starry: {hosts: [edge, app], database: {name: scratch, user: scratch_role, password: "!enc.LOCAL_PASSWORD"}}}'
+"$starry" -c "$pg_config" config set services.remote-client \
+    '{image: "postgres:17-bookworm", command: [sleep, infinity], x-starry: {hosts: [edge], database: {instance: app, name: remote_db, user: remote_role, password: "!enc.REMOTE_PASSWORD", extensions: []}}}'
+"$starry" -c "$pg_config" config validate
+for node in edge app; do
+    "$starry" -c "$pg_config" network up "$node"
+    "$starry" -c "$pg_config" network private-up "$node"
+done
+"$starry" -c "$pg_config" db up edge
+"$starry" -c "$pg_config" db up app
+for node in edge app; do
+    token=$("$starry" -c "$pg_config" docker plan "$node" --project postgres-fixture | awk '/^plan / { print $2 }')
+    "$starry" -c "$pg_config" docker apply "$node" --project postgres-fixture --expect-plan "$token"
+done
+pg_query() {
+    local port=$1 container=$2 query=$3
+    guest "$port" "docker exec $container sh -c 'psql \"\$DatabaseConnection\" -Atqc \"\$1\"' -- '$query'"
+}
+edge_ip=$(pg_query 22221 postgres-fixture-local-client-1 'SELECT inet_server_addr()')
+app_ip=$(pg_query 22222 postgres-fixture-local-client-1 'SELECT inet_server_addr()')
+remote_ip=$(pg_query 22221 postgres-fixture-remote-client-1 'SELECT inet_server_addr()')
+[[ $edge_ip == fd80:1:1:* && $app_ip == fd80:1:2:* && $remote_ip == "$app_ip" ]]
+[[ $(pg_query 22222 postgres-fixture-local-client-1 'SELECT count(*) FROM pg_extension') == 4 ]]
+pg_query 22222 postgres-fixture-local-client-1 'CREATE TABLE retained AS SELECT 42 AS value'
+"$starry" -c "$pg_config" db up app
+[[ $(pg_query 22222 postgres-fixture-local-client-1 'SELECT value FROM retained') == 42 ]]
+echo "All QEMU fleet checks passed"

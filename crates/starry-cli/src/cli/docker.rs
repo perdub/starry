@@ -146,7 +146,7 @@ pub fn run(
         } => {
             validate_project(&project)?;
             let config = StarryConfig::from_value(&load_tree(&path)?)?;
-            let yaml = serde_yaml_ng::to_string(&config.compose_for_runtime(&host)?)?;
+            let yaml = super::postgres::runtime_compose(&config, &host, &path)?;
             let mut command = ssh(&config.hosts[&host], &path)?;
             command.arg(privileged_script(
                 INSTALL_AGENT_SCRIPT,
@@ -249,7 +249,7 @@ pub fn run(
         } => {
             validate_project(&project)?;
             let config = StarryConfig::from_value(&load_tree(&path)?)?;
-            let yaml = serde_yaml_ng::to_string(&config.compose_for_runtime(&host)?)?;
+            let yaml = super::postgres::runtime_compose(&config, &host, &path)?;
             let mut command = ssh(&config.hosts[&host], &path)?;
             command.arg(plan_command(
                 &project,
@@ -273,7 +273,7 @@ pub fn run(
                 return Err("Expected plan must be a SHA-256 token from docker plan".into());
             }
             let config = StarryConfig::from_value(&load_tree(&path)?)?;
-            let yaml = serde_yaml_ng::to_string(&config.compose_for_runtime(&host)?)?;
+            let yaml = super::postgres::runtime_compose(&config, &host, &path)?;
             let mut command = ssh(&config.hosts[&host], &path)?;
             command.arg(plan_command(
                 &project,
@@ -289,7 +289,7 @@ pub fn run(
             project,
         } => {
             let config = StarryConfig::from_value(&load_tree(&path)?)?;
-            let yaml = serde_yaml_ng::to_string(&config.compose_for_runtime(&host)?)?;
+            let yaml = super::postgres::runtime_compose(&config, &host, &path)?;
             let target = &config.hosts[&host];
             validate_project(&project)?;
             let mut command = ssh(target, &path)?;
@@ -665,7 +665,7 @@ fn run_agent(
                 Err(error) => return Err(error.into()),
             }
             let config = StarryConfig::from_value(&load_tree(path)?)?;
-            let yaml = serde_yaml_ng::to_string(&config.compose_for_runtime(host)?)?;
+            let yaml = super::postgres::runtime_compose(&config, host, path)?;
             let project_arg = format!("--project-name={project}");
             let mut pull = Command::new("docker");
             pull.args([

@@ -6,6 +6,8 @@ pub mod error;
 pub mod firewall;
 pub mod mesh;
 pub mod network;
+pub mod postgres;
+pub mod private_network;
 pub mod prompt;
 pub mod refs;
 pub mod ssh;

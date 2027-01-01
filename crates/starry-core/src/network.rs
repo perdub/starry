@@ -21,6 +21,8 @@ pub struct MeshNode {
     pub address: IpAddr,
     #[serde(default)]
     pub ipv6: Option<std::net::Ipv6Addr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_prefix: Option<String>,
     pub endpoint: String,
     pub listen_port: u16,
     pub public_key: String,
@@ -216,10 +218,19 @@ impl Network {
             writeln!(output, "Address = {ipv6}/128").expect("writing to a String cannot fail");
         }
         for (peer, remote) in self.mesh.iter().filter(|(peer, _)| peer.as_str() != host) {
-            let extra = remote
+            let mut extra = remote
                 .ipv6
                 .map(|ip| format!(", {ip}/128"))
                 .unwrap_or_default();
+            if let Some(prefix) = &remote.container_prefix {
+                write!(
+                    extra,
+                    ", {}",
+                    crate::private_network::prefix_address(prefix)?
+                )
+                .expect("writing to a String");
+                extra.push_str("/48");
+            }
             writeln!(
                 output,
                 "\n# {peer}\n[Peer]\nPublicKey = {}\nAllowedIPs = {}/{}{extra}\nEndpoint = {}\nPersistentKeepalive = 25",
@@ -241,6 +252,9 @@ impl Network {
         let aliases: Vec<_> = self
             .mesh
             .iter()
+            .filter(|(_, peer)| {
+                self.mesh[host].container_prefix.is_none() || peer.container_prefix.is_none()
+            })
             .flat_map(|(node, peer)| {
                 config
                     .services_on(node)
@@ -423,7 +437,7 @@ fn valid_endpoint(endpoint: &str) -> bool {
         })
 }
 
-fn valid_dns_label(name: &str) -> bool {
+pub(crate) fn valid_dns_label(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 63
         && name

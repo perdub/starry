@@ -29,6 +29,8 @@ pub struct StarryConfig {
     pub configs: Mapping,
     #[serde(default)]
     pub network: Network,
+    #[serde(default)]
+    pub postgres: crate::postgres::Postgres,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -46,6 +48,8 @@ pub struct Placement {
     pub hosts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh_port: Option<MeshPort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<crate::postgres::DatabaseBinding>,
 }
 
 /// Configuration for one host.
@@ -155,7 +159,7 @@ impl HostConfig {
 impl StarryConfig {
     /// Resolve encrypted Compose values only for execution.
     pub fn compose_for_runtime(&self, host: &str) -> Result<Value, StarryError> {
-        let mut compose = self.compose_for(host)?;
+        let mut compose = self.compose_with_databases(host, true)?;
         resolve_compose_secrets(&mut compose, &self.enc, &mut None)?;
         Ok(compose)
     }
@@ -209,7 +213,9 @@ impl StarryConfig {
                 }
             }
         }
-        self.network.validate(self)
+        self.network.validate(self)?;
+        crate::private_network::validate(self)?;
+        self.validate_postgres()
     }
 
     pub(crate) fn services_on<'a>(
@@ -222,12 +228,17 @@ impl StarryConfig {
     }
 
     pub fn compose_for(&self, host: &str) -> Result<Value, StarryError> {
+        self.compose_with_databases(host, false)
+    }
+
+    fn compose_with_databases(&self, host: &str, runtime: bool) -> Result<Value, StarryError> {
         if !self.hosts.contains_key(host) {
             return Err(StarryError::Validation(format!("Unknown host `{host}`")));
         }
         let mut services = Mapping::new();
         let mut volumes = self.volumes.clone();
         let mut configs = self.configs.clone();
+        let private_prefix = self.private_prefix(host)?;
         for (name, spec) in self.services_on(host) {
             let mut service = spec.options.clone();
             service.insert("image".into(), spec.image.clone().into());
@@ -261,6 +272,29 @@ impl StarryConfig {
                     );
             }
             self.network.add_aliases(self, host, &mut service)?;
+            if let Some(prefix) = private_prefix {
+                crate::private_network::attach(&mut service, prefix, name)?;
+            }
+            if let Some(binding) = &spec.placement.database {
+                let password = if runtime {
+                    binding.password(self)?
+                } else {
+                    "<redacted>".into()
+                };
+                crate::postgres::add_environment(&mut service, binding, &password)?;
+                let search = service
+                    .entry("dns_search".into())
+                    .or_insert_with(|| Value::Sequence(Vec::new()));
+                if let Value::String(domain) = search {
+                    *search = Value::Sequence(vec![domain.clone().into()]);
+                }
+                search
+                    .as_sequence_mut()
+                    .ok_or_else(|| {
+                        StarryError::Validation("dns_search must be a name or list".into())
+                    })?
+                    .insert(0, crate::postgres::dns_suffix(name, host).into());
+            }
             services.insert(name.clone().into(), Value::Mapping(service));
         }
         self.network
@@ -279,6 +313,16 @@ impl StarryConfig {
         retain_service_resources(&services, "configs", &mut configs);
         let mut compose = Mapping::new();
         compose.insert("services".into(), Value::Mapping(services));
+        if private_prefix.is_some() {
+            let entry = Value::Mapping(Mapping::from_iter([("external".into(), true.into())]));
+            compose.insert(
+                "networks".into(),
+                Value::Mapping(Mapping::from_iter([(
+                    crate::private_network::PRIVATE_NETWORK.into(),
+                    entry,
+                )])),
+            );
+        }
         if !volumes.is_empty() {
             compose.insert("volumes".into(), Value::Mapping(volumes));
         }
