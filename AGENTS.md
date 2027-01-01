@@ -2,6 +2,7 @@
 
 - Work on `dev` unless the user requests another branch. Track implementation, acceptance results, and remaining gaps in `PLAN.md`.
 - Keep `CONFIGURATION.md`, `starry.example.yaml`, and the CLI examples aligned with the actual YAML parser and runtime behavior. Update them in the same change as any schema or configuration contract change.
+- Maintain the user journey in `docs/README.md`, the CLI inventory in `docs/cli.md`, and the corresponding walkthrough when a command or workflow changes. Validate documentation examples in a disposable local configuration and use only fixture addresses.
 - Discuss work with the user in Russian. Write CLI messages, errors, help, code comments, and test diagnostics in English.
 - Never use the Frankfurt or Netherlands servers, their addresses, or production credentials for testing. Run integration tests in the disposable two-VM GitHub Actions workflow. Temporary local fixtures may cover individual regressions.
 - Inspect inventory before changing it. Adoption must preserve container ID and start time. Replacement requires an explicitly selected service and a fresh plan. Never remove an unowned container or delete a user volume.

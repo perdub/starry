@@ -1,55 +1,33 @@
-# Секреты (`AES-256-GCM + AAD`)
+# Секреты и мастер-ключ
 
-Секреты (приватные ключи WireGuard, пароли, токены) можно хранить в git в зашифрованном виде внутри блока `enc:` (или файла `enc.yml`), а в других местах конфига подставлять через ссылки `!enc.<name>`.
+Starry хранит именованные секреты в `enc`. Значения шифруются AES-256-GCM с привязкой к пути. Храните зашифрованное дерево и мастер-ключ отдельно. Смена имени зашифрованного поля требует его повторного сохранения с новым именем.
 
-## Как это устроено
+## Первый запуск
 
-- **Шифр:** `AES-256-GCM` (чистый Rust, без OpenSSL), случайный 12-байтовый nonce на каждое шифрование.
-- **Формат конверта:** `ENC[AES256_GCM:v1:<nonce_b64>:<ct_and_tag_b64>]`.
-- **Защита AAD:** канонический путь ключа (например `enc.bocchi_wg_private_key`) передаётся как Additional Authenticated Data. Если перенести зашифрованную строку в другое поле, расшифровка завершится ошибкой.
-
-## Где хранить мастер-ключ
-
-**Не храните мастер-ключ в той же git-папке, что и зашифрованные секреты.**
-
-Правильная схема:
-- **В git:** зашифрованные значения `ENC[...]` (в `enc:` / `enc.yml`) и ссылки `!enc.<name>`.
-- **Вне git:** 32-байтовый `STARRY_MASTER_KEY` (base64):
-  - в переменной окружения `STARRY_MASTER_KEY`;
-  - в GitHub Actions Secrets (`STARRY_MASTER_KEY`);
-  - либо в отдельном локальном файле (например `~/.config/starry/master.key`, или файл в `.gitignore`).
-
-## Команды `starry secret`
+Создайте мастер-ключ один раз, отдельно от дерева конфигурации. Пример Bash сохраняет ключ в новый файл с закрытыми правами. Если ключ уже есть, пропустите создание файла и загрузите существующий.
 
 ```bash
-# 1. Сгенерировать новый 32-байтовый мастер-ключ (base64)
-starry secret keygen
-export STARRY_MASTER_KEY="$(starry secret keygen)"
-
-# 2. Зашифровать секрет в enc.<name> (ключ берётся из STARRY_MASTER_KEY или --master-key)
-starry secret set bocchi_wg_key "my-secret-value"
-# Вывод: OK: секрет `enc.bocchi_wg_key` зашифрован (ссылка: `!enc.bocchi_wg_key`)
-
-# 3. Список всех ключей в enc: (без раскрытия значений)
-starry secret ls
-
-# 4. Расшифровать значение
-starry secret get bocchi_wg_key
+mkdir -p "$HOME/.config/starry"
+(umask 077; set -o noclobber; starry secret keygen > "$HOME/.config/starry/master.key")
+export STARRY_MASTER_KEY="$(cat "$HOME/.config/starry/master.key")"
 ```
 
-Флаг `--master-key <base64>` можно передать явно в `secret set`, `secret get`, `mesh init` и `mesh show --raw`.
+В PowerShell загрузите значение из своего защищённого файла: `$env:STARRY_MASTER_KEY = (Get-Content -Raw "$HOME/.config/starry/master.key").Trim()`. В CI передавайте его из хранилища секретов выполнения.
 
-## Использование со ссылками
+## Сохранение и использование
+
+```bash
+starry -c ./fleet secret set DB_PASSWORD "$DB_PASSWORD"
+starry -c ./fleet secret ls
+```
+
+Команда сохраняет `enc.DB_PASSWORD`. Добавьте ссылку в существующий сервис:
 
 ```yaml
-enc:
-  bocchi_wg_key: "ENC[AES256_GCM:v1:...]"
-
-hosts:
-  bocchi:
-    address: 198.51.100.10
-    wg:
-      private_key: "!enc.bocchi_wg_key"
+environment:
+  DB_PASSWORD: "!enc.DB_PASSWORD"
 ```
 
-Когда `starry mesh init` запускается с заданным `STARRY_MASTER_KEY`, он сам шифрует приватный WG-ключ каждого хоста в `enc.<host>_wg_private_key`, а в `hosts.<host>.wg.private_key` автоматически записывает ссылку `"!enc.<host>_wg_private_key"`.
+В Compose значение раскрывается при применении. Установленный Compose-агент хранит рабочий манифест на целевом хосте, поэтому доступ к хосту и Docker остаётся привилегированным. `secret get DB_PASSWORD` печатает открытый текст. Используйте её только в доверенной сессии. `secret set` и `secret get` также принимают `--master-key`; переменная окружения позволяет передать ключ без аргумента команды.
+
+`hosts add` сохраняет SSH-данные зашифрованными и требует `STARRY_MASTER_KEY` даже при добавлении из `--key-file`. Если в YAML указан путь к приватному ключу, сам файл остаётся на управляющей машине. При `network key` секретный ключ WireGuard остаётся на целевом хосте.

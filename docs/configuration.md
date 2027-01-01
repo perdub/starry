@@ -1,113 +1,70 @@
-# Конфигурация и `!`-ссылки
+# Дерево конфигурации и ссылки
 
-В **Starry** конфигурация — это **обычная папка**, которая рекурсивно собирается в одно YAML-дерево. По умолчанию используется текущая директория (`.`), либо путь из `-c / --config <dir>`.
+Каталог конфигурации — отдельная папка. Команды читают её из `-c DIR` или текущей директории. Актуальные поля верхнего уровня и типы описаны в [YAML-схеме](../CONFIGURATION.md).
 
-## Инициализация папки
-
-Поддерживаются все три варианта:
+## Создать или разложить по файлам
 
 ```bash
-starry init                          # в текущей папке (или -c)
-starry init ./my-cluster             # позиционный аргумент
-starry init --init-dir ./my-cluster  # именованный флаг
-starry init --init-dir ./my-cluster --force  # перезаписать существующие файлы
+starry init ./fleet
+starry -c ./fleet config validate
 ```
 
-Команда создаёт:
-- `starry` — базовый корневой YAML-словарь (`version: "1.0"`).
-- `hosts.yml` — шаблон с закомментированным примером (сразу проходит `starry config validate`).
-
-## Правила сборки дерева из папки
-
-1. **Корневой файл** — в корне должен лежать ровно один из: `starry`, `starry.yml` или `starry.yaml`. Он парсится как базовый YAML-словарь (пустой файл трактуется как `{}`).
-2. **Подпапки** рекурсивно монтируются как вложенные YAML-словари под именем папки (`hosts/ryo/...` → `hosts.ryo`).
-3. **Файлы `*.yml` / `*.yaml`** парсятся как YAML и монтируются под именем **без расширения** (`hosts/ryo.yml` → `hosts.ryo`). Если ключ уже существует и оба значения — словари, выполняется **глубокое слияние**.
-4. **Все остальные файлы** (например `hosts`, `key`, `nginx.conf`) читаются как UTF-8 текст и монтируются как строковый блок под **полным именем файла**.
-5. **Скрытые файлы и папки** (`.git`, `.env`, `.DS_Store`) игнорируются.
-6. Несовместимые пересечения (например, скаляр в `starry` и файл с тем же именем) возвращают ошибку `Conflict`.
-
-### Пример раскладки по файлам
+`init` создаёт `starry` и шаблон `hosts.yml`. Можно передать `--init-dir ./fleet` вместо позиционного пути. `--force` перезаписывает эти два файла. Для конфигурации, созданной вручную, используйте ровно один из `starry`, `starry.yml` и `starry.yaml`.
 
 ```text
-my-cluster/
-├── starry                # version: "1.0"
-├── enc.yml               # зашифрованные значения ENC[AES256_GCM:v1:...]
-└── hosts/
-    ├── bocchi.yml        # address, ssh, wg
-    └── ryo/
-        └── ssh/
-            └── key       # содержимое приватного ключа → hosts.ryo.ssh.key
+fleet/
+├── starry.yaml
+├── hosts.yaml
+├── services.yaml
+├── network.yaml
+└── configs/
+    └── nginx/
+        └── content
 ```
 
-## Ссылки `!путь.к.узлу`
+YAML-файлы монтируются под именем без расширения. Например, `hosts.yaml` сразу начинается с `app:`, а `services.yaml` — с `web:`. Подпапки задают дополнительные уровни. Текстовый файл `configs/nginx/content` становится строкой `configs.nginx.content`. Скрытые пути игнорируются. При наложении словарей они сливаются по ключам. Несовместимые наложения дают ошибку; держите каждое поле в одном месте.
 
-Любая строка, начинающаяся с `!`, при загрузке дерева (`load_tree`) подставляет значение по этому пути из **этого же дерева** — как скаляр, так и целое поддерево (словарь или список):
+## Переиспользовать куски дерева
+
+После загрузки строка `"!путь.к.ключу"` заменяется указанным значением. Это может быть строка, список или словарь. Например, несколько хостов могут ссылаться на один набор SSH-настроек:
 
 ```yaml
 defaults:
   ssh:
-    login: starry
-    port: 2222
-    key: "!enc.default_ssh_key"
-
-enc:
-  default_ssh_key: "ENC[AES256_GCM:v1:...]"
-  bocchi_wg_private_key: "ENC[AES256_GCM:v1:...]"
-
+    login: deploy
+    port: 22
+    key: /home/alice/.ssh/starry
 hosts:
-  bocchi:
-    address: 198.51.100.10
+  app:
+    address: app.example.invalid
     ssh: "!defaults.ssh"
-    wg:
-      private_key: "!enc.bocchi_wg_private_key"
+  edge:
+    address: edge.example.invalid
+    ssh: "!defaults.ssh"
 ```
 
-- Ссылки могут ссылаться на другие ссылки (рекурсивно).
-- Циклические ссылки (`a: "!b"`, `b: "!a"`) и ссылки на несуществующие ключи дают ошибку валидации.
-- Для буквальной строки, начинающейся с `!`, используйте экранирование `!!` (`"!!text"` → `"!text"`).
+В YAML заключайте ссылки в кавычки. Чтобы сохранить буквальный `!` в начале, задайте строку `"!!literal"`. Ссылки на отсутствующие ключи и циклы отклоняются. Для шифрованных значений используется [`!enc.NAME`](secrets.md).
 
-## Команды `starry config`
+## Читать, менять и копировать
 
 ```bash
-# Вывести итоговое собранное дерево (с раскрытыми !-ссылками)
-starry config show
-starry config show --format json
-starry config dump                   # алиас для show
-
-# Проверить синтаксис YAML, ссылки и схему хостов
-starry config validate
-
-# Получить значение по ключу (разделяется точками)
-starry config get hosts.bocchi.address
-starry config get hosts --format json
-
-# Записать значение (умно обновляет нужный файл: starry, *.yml или текстовый файл)
-starry config set cluster.name kessoku
-starry config set hosts.ryo.ssh.port 2222
-starry config set hosts "127.0.0.1 localhost" --raw
-
-# Удалить ключ или отдельный смонтированный файл
-starry config rm cluster.name
-starry config delete hosts.ryo       # алиас для rm
+starry -c ./fleet config show
+starry -c ./fleet config get services.web --format json
+starry -c ./fleet config set services.web.image nginx:alpine
+starry -c ./fleet config copy services.web services.web-copy
+starry -c ./fleet config set services.web-copy.ports '["127.0.0.1:8081:80"]'
+starry -c ./fleet config validate
+starry -c ./fleet config rm services.web-copy
 ```
 
-### Атомарная запись
+`show` и `get` выводят собранное дерево с подставленными ссылками. Учитывайте это перед сохранением или публикацией вывода. `set` и `rm` подбирают целевой файл по точечному пути; `set --raw` сохраняет значение строкой. `copy` записывает копию уже разрешённого поддерева в новый путь. Для зашифрованных SSH-данных с привязкой к исходному имени добавьте новый хост через `hosts add`.
 
-`config set` (и `hosts add` / `secret set` / `mesh init`) пишут во временный файл в той же директории и делают `rename`, чтобы при сбое не повредить существующий конфиг. Если ключ живёт внутри `hosts/ryo.yml`, обновится именно он, а не корневой `starry`. Если ключ указывает на текстовый файл (например `hosts/ryo/ssh/key`), перезапишется прямо этот файл.
-
-## Экспорт и импорт (`gzip + base64`)
-
-Всю папку конфигурации (кроме скрытых файлов вроде `.git`) можно сжать в одну строку base64 и развернуть в другом месте:
+## Перенести дерево в другую папку
 
 ```bash
-# Вывести бандл в stdout или сохранить в файл
-starry config export
-starry config export -o starry.bundle
-
-# Импортировать из файла, из самой строки base64 или из stdin (`-`)
-starry config import starry.bundle
-starry config import "<base64>" -c ./restored
-cat starry.bundle | starry config import - -c ./restored --overwrite
+starry -c ./fleet config export -o ./fleet.bundle
+starry -c ./restored-fleet config import ./fleet.bundle
+starry -c ./restored-fleet config validate
 ```
 
-Без флага `--overwrite` существующие файлы не перезаписываются. При распаковке действует защита от path traversal (`../` и абсолютные пути отклоняются).
+Бандл — архив файлов в формате gzip и Base64. Держите его снаружи каталога конфигурации. Импорт принимает файл, Base64-строку или `-` для stdin. Для перезаписи файлов существует `--overwrite`. Зашифрованные значения в восстановленной конфигурации требуют прежний мастер-ключ, а локальные пути к ключам могут потребовать замены. Контейнеры и данные томов копируются отдельно от дерева.

@@ -1,103 +1,60 @@
 # Хосты и SSH
 
-## Формат хоста в конфигурации
+## Добавить хост через YAML
+
+Этот пример использует ключ из локального файла. Путь может быть абсолютным или относительным к директории конфигурации. Хост и SSH указываются в отдельной секции для каждой машины.
 
 ```yaml
 hosts:
-  bocchi:
-    address: 198.51.100.10
+  app:
+    address: app.example.invalid
     ssh:
-      login: root
-      port: 22               # по умолчанию 22
-      password: secret       # либо password, либо key (но не оба сразу)
-  nijika:
-    address: 198.51.100.11
-    ssh:
-      login: starry
-      port: 2222
-      key: |
-        -----BEGIN OPENSSH PRIVATE KEY-----
-        ...
+      login: deploy
+      port: 22
+      key: /home/alice/.ssh/starry
 ```
 
-Обязательные правила валидации:
-- Имя хоста не пустое и не содержит точку `.`.
-- `address` и `ssh.login` не пустые.
-- `ssh.port` в диапазоне `1..=65535`.
-- Указан ровно один способ входа: `ssh.password` **или** `ssh.key`.
-
-## Просмотр хостов (`starry hosts ls`)
+Имя хоста используют команды и `x-starry.hosts`. Для сети и имён сервисов выбирайте короткие DNS-метки вроде `app` и `edge`. SSH-порт по умолчанию — 22. В схеме указывается один из `key` и `password`. Для команд Docker, сети и резервных копий нужен OpenSSH с ключевой авторизацией. Перед запуском этих команд подключитесь вручную с тем же портом и ключом и сверьте отпечаток ключа хоста.
 
 ```bash
-starry hosts ls              # опрашивает каждый хост по SSH
-starry hosts ls --no-stats   # только из конфига, без подключения по сети
-starry hosts --no-stats      # то же самое (подкоманда ls — по умолчанию)
+ssh -i ~/.ssh/starry -p 22 deploy@app.example.invalid
+starry -c ./fleet hosts ls --no-stats
+starry -c ./fleet hosts ls
 ```
 
-При опросе по SSH:
-1. Если на сервере установлен `starry-agent`, CLI вызывает `starry-agent status --format json` и выводит CPU, RAM и все обнаруженные сетевые интерфейсы (`ifaces=[lo(UNKNOWN)=127.0.0.1/8 eth0(UP)=...]`).
-2. Если `starry-agent` ещё не установлен, автоматически используется shell-зонд (CPU, RAM, свободное место на `/`).
-3. Если сервер недоступен — выводит `offline (<причина>)` и продолжает список.
+`--no-stats` показывает локальный инвентарь без подключения. Обычный список запрашивает состояние по SSH и показывает недоступные хосты. Если серверный агент отсутствует, для сбора статистики используется shell-зонд. Алиас `hosts list` и форма `hosts --no-stats` тоже доступны.
 
-Пароли и приватные ключи в выводе не раскрываются (показывается только `auth: password` или `auth: key`).
+## Добавить хост через CLI
 
-## Добавление хоста (`starry hosts add`)
-
-### Интерактивный режим (по умолчанию)
-
-Если просто запустить `starry hosts add`, `starry` последовательно задаст вопросы по описанию параметров (`FieldSpec`):
-- `What server address (IP or domain)?`
-- `What name do you want to use (Enter to auto-generate)?` (если нажать Enter — генерируется `node-<ip>`, например `node-198-51-100-10`, с суффиксом `-2`, `-3` при совпадении)
-- `What SSH login? [root]`
-- `What SSH port? [22]`
-- `Auth method (password / key)? [password]` → пароль или путь к файлу ключа
-- `User to create with sudo and Ed25519 key (optional, Enter to skip)?`
-
-### Неинтерактивный режим (`--non-interactive`)
-
-С глобальным флагом `--non-interactive` (алиас `--notinteractive`) вопросы не задаются — все обязательные параметры передаются флагами:
+Для `hosts add` экспортируйте существующий [мастер-ключ](secrets.md) или создайте его один раз для новой конфигурации. Команда `--key-file` читает содержимое приватного ключа и сохраняет зашифрованную копию. При последующей работе с этим хостом понадобится тот же мастер-ключ.
 
 ```bash
-# Сохранить хост по паролю (имя bocchi)
-starry hosts add bocchi --non-interactive \
-  --address 198.51.100.10 --login root --port 22 --password secret
-
-# Автогенерация имени + настройка по ключу из файла
-starry hosts add --non-interactive \
-  --address 198.51.100.11 --login admin --key-file ~/.ssh/id_ed25519
+starry -c ./fleet hosts add
+starry -c ./fleet hosts add app --non-interactive \
+  --address app.example.invalid --login deploy --port 22 --key-file ~/.ssh/starry
 ```
 
-### Bootstrap нового пользователя (`--bootstrap`)
+Выберите один способ. В интерактивном режиме укажите адрес, имя, SSH-логин, порт и тип учётных данных. Чтобы сохранить ключ как путь, воспользуйтесь YAML. Флаг `--key` принимает содержимое ключа, а `--password` — пароль для операций с парольным SSH. Имена для хостов без явного имени генерируются из адреса.
 
-Подключается по SSH с временным логином/паролем, автоматически:
-1. Создаёт пользователя (`--user`, по умолчанию `starry`).
-2. Выдаёт ему passwordless `sudo` (`/etc/sudoers.d/<user>`, права `440`).
-3. Генерирует пару Ed25519-ключей через `ssh-keygen`.
-4. Кладёт публичный ключ в `~<user>/.ssh/authorized_keys` (права `700`/`600`, без дублирования).
-5. Сохраняет в конфиг хост с `login: <user>` и приватным ключом (пароль в конфиг **не** сохраняется).
+## Bootstrap и временный пароль
+
+`--bootstrap` подключается с начальными учётными данными, создаёт пользователя с passwordless sudo и устанавливает его публичный Ed25519-ключ. Опция `--user` задаёт имя, по умолчанию `starry`. Это изменение на сервере; проверьте, что такая роль допустима для выбранной машины.
 
 ```bash
-starry hosts add bocchi --non-interactive \
-  --address 198.51.100.10 --login root --password temp_pass \
-  --bootstrap --user starry
+starry -c ./fleet hosts add new-app --non-interactive \
+  --address new-app.example.invalid --login root --password "$INITIAL_PASSWORD" \
+  --bootstrap --user deploy
 ```
 
-### Смена пароля при первом входе по SSH (`--new-password`)
+Если SSH требует сменить пароль при первом входе, дополните такой вызов `--new-password "$NEW_PASSWORD"`. Пароль, переданный как аргумент, может попасть в список процессов, поэтому запускайте bootstrap из доверенной сессии.
 
-На свежих VPS хостер иногда требует немедленно сменить временный пароль при первом подключении (`You are required to change your password immediately` / `password has expired`).
+## Удалить запись о хосте
 
-Встроенный `SSH_ASKPASS` отличает запросы `Current password:` от `New password:` / `Retype new password:` и подставляет нужный пароль автоматически:
+Сначала уберите или перенесите сервисы и сетевые ссылки, которые используют этот хост, затем проверьте дерево.
 
 ```bash
-starry hosts add bocchi --non-interactive \
-  --address 198.51.100.10 --login root \
-  --password temp_pass --new-password new_strong_pass \
-  --bootstrap --user starry
+starry -c ./fleet hosts rm app
+starry -c ./fleet config validate
 ```
 
-## Удаление хоста
-
-```bash
-starry hosts rm bocchi
-starry hosts delete bocchi   # алиас для rm
-```
+`hosts delete` — алиас. Удаление записи действует на локальную конфигурацию. Остановку удалённых сервисов и удаление учётной записи выполняют отдельно.

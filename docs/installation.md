@@ -2,7 +2,7 @@
 
 Готовые одиночные бинарники публикуются на каждый коммит в ветке `dev` в GitHub Releases (`latest`) **только для Linux (`x86_64`, `aarch64`) и Windows (`x86_64.exe`)**.
 
-Внутри каждого релизного бинарника `starry` уже встроен соответствующий `starry-agent` (и отдельно `starry-agent-*` тоже выложен в релизе).
+Релизный CLI содержит агент для своей целевой платформы. Для развёртывания на Linux с Windows или при несовпадении архитектур скачайте отдельный Linux-бинарник агента для нужной архитектуры и передайте его через `agent deploy HOST --agent-bin PATH`.
 
 ## Linux (`x86_64` / `aarch64`)
 
@@ -45,12 +45,12 @@ starry --version
 starry agent info
 ```
 
-`starry agent info` должен показать `embedded starry-agent: yes (... bytes)`.
+`starry agent info` покажет, встроен ли агент в текущий бинарник. После установки перейдите к [первому запуску контейнера](quickstart.md).
 
-## Сборка из исходников (Rust)
+## Сборка из исходников (Linux, Rust)
 
 ```bash
-git clone -b dev https://github.com/perdub/starry.git
+# Run from a checkout of the Starry revision you want to use.
 cd starry
 
 # 1. Сначала собрать отдельный демон starry-agent
@@ -66,9 +66,4 @@ STARRY_EMBEDDED_AGENT_PATH="$PWD/target/release/starry-agent" \
 
 Для максимально компактной сборки (вместо `opt-level = 3`) доступен профиль `--profile release-small` (`opt-level = "z"`).
 
-## Пуш в GitHub (для разработки)
-
-```bash
-./scripts/push.sh          # пушит текущую ветку через GITHUB_TOKEN1 или GITHUB_TOKEN
-./scripts/push.sh dev      # или явно указанную ветку
-```
+Для сборки CLI без встраивания выполните `cargo build --release --locked -p starry-cli`. Для установки агента из такой сборки укажите отдельный Linux-бинарник через `--agent-bin`. Если установленный релиз и текущий checkout различаются, сверяйте доступные команды через `starry --help`.
