@@ -356,6 +356,14 @@ if [ -n "$expected" ]; then
         id=$(cat "$registry/$replacement")
         status=$(docker container inspect --format "{{.State.Status}}" "$id")
         case "$status" in running|exited|created) ;; *) echo "Unsupported adopted container state: $status" >&2; exit 1 ;; esac
+        policy=$(docker container inspect --format "{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}" "$id")
+        restart=${policy%% *}
+        retries=${policy#* }
+        case "$restart:$retries" in
+            on-failure:0) ;;
+            on-failure:*) restart=$restart:$retries ;;
+            :*) restart=no ;;
+        esac
         compose pull "$replacement"
         changed=no
         recover() {
@@ -363,6 +371,7 @@ if [ -n "$expected" ]; then
             trap - EXIT
             if [ "$changed" = yes ]; then
                 compose rm -sf "$replacement" || echo "Could not remove the failed replacement" >&2
+                docker update --restart="$restart" "$id" || echo "Could not restore the original restart policy" >&2
                 if [ "$status" = running ]; then
                     docker start "$id" || echo "Could not restart the original container" >&2
                 fi
@@ -373,6 +382,7 @@ if [ -n "$expected" ]; then
         trap recover EXIT
         trap "exit 1" HUP INT TERM
         changed=yes
+        docker update --restart=no "$id"
         if [ "$status" = running ]; then docker stop "$id"; fi
         compose up --detach --no-deps --wait --wait-timeout 60 "$replacement"
         install -d -m 755 "$registry/replaced"

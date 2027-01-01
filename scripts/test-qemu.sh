@@ -141,7 +141,7 @@ done
 "$starry" -c "$config" agent remote-status edge | grep -q '"status"'
 
 echo "Testing selected Docker import, adoption without restart, and volume retention"
-guest 22222 'docker run -d --name legacy -p 8088:80 -v legacy-data:/var/cache/nginx nginx:alpine'
+guest 22222 'docker run -d --name legacy --restart always -p 8088:80 -v legacy-data:/var/cache/nginx nginx:alpine'
 guest 22222 'docker exec legacy sh -c "echo retained >/var/cache/nginx/starry-test"'
 legacy_before=$(guest 22222 'docker inspect --format "{{.Id}} {{.State.StartedAt}}" legacy')
 "$starry" docker import app "$config" --write --container legacy
@@ -302,10 +302,12 @@ if "$starry" docker apply app "$config" --project adopted-fixture --replace-adop
 fi
 [[ $(guest 22222 'docker inspect --format "{{.Id}} {{.State.Status}}" legacy') == "${legacy_before%% *} running" ]]
 [[ $(guest 22222 'docker exec legacy cat /var/cache/nginx/starry-test') == retained ]]
+[[ $(guest 22222 'docker inspect --format "{{.HostConfig.RestartPolicy.Name}}" legacy') == always ]]
 "$starry" -c "$config" config rm services.legacy.healthcheck
 token=$("$starry" docker plan app "$config" --project adopted-fixture --replace-adopted legacy | awk '/^plan / { print $2 }')
 "$starry" docker apply app "$config" --project adopted-fixture --replace-adopted legacy --expect-plan "$token"
 [[ $(guest 22222 'docker inspect --format "{{.State.Status}}" legacy') == exited ]]
+[[ $(guest 22222 'docker inspect --format "{{.HostConfig.RestartPolicy.Name}}" legacy') == no ]]
 [[ $(guest 22222 'docker exec adopted-fixture-legacy-1 cat /var/cache/nginx/starry-test') == retained ]]
 echo "Testing agent recovery after an adopted service transitions to Compose"
 adopted_config="$work/adopted-config"
@@ -333,6 +335,7 @@ ready 22222
 guest 22222 'systemctl is-enabled starry-docker-starry.timer && systemctl is-active starry-docker-starry.timer'
 for attempt in {1..45}; do
     if curl --fail --silent --max-time 3 http://127.0.0.1:18080/ | grep -q 'Welcome to nginx'; then
+        [[ $(guest 22222 'docker inspect --format "{{.State.Status}}" legacy') == exited ]]
         echo "All QEMU fleet checks passed"
         exit 0
     fi
