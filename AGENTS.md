@@ -12,6 +12,7 @@
 
 - `crates/starry-cli` contains commands, SSH orchestration, and deployment.
 - `crates/starry-cli/src/cli/docker.rs` contains Docker plan, apply, adoption, and Compose service installation. Docker inventory conversion lives in `crates/starry-cli/src/cli/docker/import.rs`.
+- `crates/starry-cli/src/cli/postgres.rs` and its modules own PostgreSQL provisioning and migration. Keep the two-VM scenarios and `docs/postgres.md` current when changing the contract. Keep source data and refuse to migrate into an occupied database.
 - `crates/starry-core` contains the configuration loader, typed schema, Compose rendering, and network model.
 - `crates/starry-core/src/tree.rs`, `config.rs`, `network.rs`, and `firewall.rs` define the configuration contract. Check those files before updating examples.
 - `crates/starry-agent` contains the Linux service, Unix socket protocol, and Rama listeners. The Docker reconciliation timer is installed by the CLI.

@@ -16,6 +16,7 @@
 | `configs` | Словарь Compose | Текстовые конфиги сервисов, в том числе `content`. |
 | `enc` | Словарь зашифрованных значений | Именованные секреты для ссылок `"!enc.NAME"`. |
 | `network` | Словарь | Сетка `mesh`, входящие маршруты `ingress` и правила `firewall`. |
+| `postgres` | Словарь | Именованные экземпляры PostgreSQL и переопределение образа локального экземпляра. |
 
 ## Хосты и размещение
 
@@ -124,3 +125,20 @@ network:
 После явной замены всех принятых контейнеров проекта подключите периодическую сверку через `docker install-agent HOST --project PROJECT`. Агент будет сверять Compose-сервисы, обновлять образы и восстанавливать удалённые контейнеры проекта. До замены применение поднимает остановленный исходный контейнер с тем же ID.
 
 Для применения зафиксированной конфигурации используйте `bash scripts/apply-revision.sh PATH_TO_STARRY CONFIG_REPO REVISION HOST PROJECT`. Скрипт извлекает выбранный коммит, валидирует его, получает план и применяет соответствующий токен. Для проекта с установленным Compose-агентом добавьте `--sync-agent`. Применение и периодическая сверка используют одну блокировку. Агент получает новый манифест после проверки готовности, а при сбое Starry пытается восстановить прежний. Если агент установлен старой версией Starry, сначала обновите его через `docker install-agent`. Используйте абсолютные пути к SSH-ключам за пределами Git. Возврат к предыдущему коммиту выполняется тем же скриптом с его SHA.
+
+## IPv6 контейнеров и PostgreSQL
+
+| Поле | Тип и назначение |
+|---|---|
+| `network.mesh.HOST.container_prefix` | Необязательный, уникальный выровненный ULA-префикс `fd…/48`. Включает сеть Starry для сервисов этого хоста. |
+| `postgres.instances.INSTANCE.host` | Хост экземпляра, у которого задан `container_prefix`. Имя записи, равное хосту, задаёт его экземпляр по умолчанию. |
+| `postgres.instances.INSTANCE.image` | Образ PostgreSQL. По умолчанию `postgres:17-bookworm`. |
+| `services.SERVICE.x-starry.database.instance` | `local` или имя экземпляра. По умолчанию `local`. |
+| `services.SERVICE.x-starry.database.name` | Имя базы, отдельное для сервиса в пределах экземпляра. |
+| `services.SERVICE.x-starry.database.user` | Роль приложения, отдельная для сервиса в пределах экземпляра. |
+| `services.SERVICE.x-starry.database.password` | Ссылка на зашифрованный секрет в `enc`. |
+| `services.SERVICE.x-starry.database.extensions` | Список расширений. Без поля Starry включает `pg_trgm`, `citext`, `pgcrypto`. |
+| `services.SERVICE.x-starry.database.connection.format` | `uri`, `npgsql` или `spring-boot`. По умолчанию `uri`. |
+| `services.SERVICE.x-starry.database.connection.variable` | Необязательное имя переменной для `uri` и `npgsql`. |
+
+После `network up` примените `network private-up HOST`, затем подготовьте PostgreSQL через `db up INSTANCE`. Имена `db` и `database` внутри контейнера относятся к выбранному экземпляру. Подробный пример, экспорт и миграция есть в [гайде по PostgreSQL](docs/postgres.md).

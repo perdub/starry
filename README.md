@@ -15,6 +15,7 @@
 - [WireGuard, Rama, HTTPS и firewall](docs/networking.md)
 - [Серверный агент и сверка Docker](docs/agent.md)
 - [Бэкапы, GitOps и диагностика](docs/operations.md)
+- [PostgreSQL, подключение и миграция](docs/postgres.md)
 - [Справочник CLI](docs/cli.md)
 
 ## Установка (одна строка)

@@ -77,6 +77,7 @@
 | `starry network key app` | Создаёт ключ на хосте при необходимости и печатает публичную часть. |
 | `starry network render app` | Печатает конфигурацию WireGuard без приватного ключа. |
 | `starry network up app` | Применяет конфигурацию WireGuard на хосте. |
+| `starry network private-up app` | Создаёт маршрутизируемую Docker-сеть и обновляет приватные DNS-записи. |
 | `starry network proxy-up edge` | Устанавливает службы Rama из `network.ingress`. |
 | `starry network firewall edge --apply` | Применяет таблицу nftables с подтверждением. Без флага печатает правила. |
 | `starry mesh init --public edge,app` | Заполняет прежнюю секцию `hosts.NAME.wg`. Допускает повторные `--public` и `--master-key`. |
@@ -96,3 +97,15 @@
 | `bash scripts/apply-revision.sh STARRY CONFIG_REPO SHA app demo --sync-agent` | Применяет подтверждённую токеном Git-ревизию. Уберите необязательный `--sync-agent` для проекта без установленного Compose-агента. |
 
 Примеры восстановления, возврата к предыдущему коммиту и диагностики в [руководстве по эксплуатации](operations.md).
+
+## PostgreSQL
+
+| Команда | Что делает |
+|---|---|
+| `starry db up app` | Готовит PostgreSQL app и объявленные для экземпляра базы, роли и расширения. |
+| `starry db connect app orders` | Открывает читающий сеанс psql по SSH. `--command SQL` выполняет запрос и выходит. |
+| `starry db export app orders ./orders.dump` | Создаёт новый локальный архив базы. |
+| `starry db restore app orders ./orders.dump` | Восстанавливает архив в пустую управляемую базу. |
+| `starry db migrate api --from app --project demo` | Показывает план переноса к экземпляру из YAML. `--expect-plan PLAN_TOKEN` подтверждает перенос. |
+
+Больше примеров в [гайде по PostgreSQL](postgres.md).

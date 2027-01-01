@@ -338,3 +338,106 @@ pub(crate) fn add_environment(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn binding() -> DatabaseBinding {
+        DatabaseBinding {
+            instance: None,
+            name: "orders".into(),
+            user: "orders_app".into(),
+            password: String::new(),
+            extensions: None,
+            connection: Connection::default(),
+        }
+    }
+
+    #[test]
+    fn connection_profiles_escape_secrets_and_require_verified_tls() {
+        let mut binding = binding();
+        let password = "a%\";$'班";
+        assert_eq!(
+            connection_environment(&binding, password)[0],
+            (
+                "DatabaseConnection".into(),
+                "postgresql://orders_app:a%25%22%3B%24%27%E7%8F%AD@db/orders?sslmode=verify-full&sslrootcert=%2Frun%2Fstarry%2Fpostgres-ca.crt".into(),
+            )
+        );
+        binding.connection.format = ConnectionFormat::Npgsql;
+        binding.connection.variable = Some("CUSTOM_DATABASE".into());
+        let environment = connection_environment(&binding, password);
+        assert_eq!(environment[0].0, "CUSTOM_DATABASE");
+        assert!(
+            environment[0]
+                .1
+                .contains("Password=\"a%\"\";$'班\";SSL Mode=VerifyFull")
+        );
+        binding.connection = Connection {
+            format: ConnectionFormat::SpringBoot,
+            variable: None,
+        };
+        let environment = connection_environment(&binding, password);
+        assert!(
+            environment[0]
+                .1
+                .starts_with("jdbc:postgresql://db/orders?sslmode=verify-full")
+        );
+        assert_eq!(
+            environment[2],
+            ("SPRING_DATASOURCE_PASSWORD".into(), password.into())
+        );
+    }
+
+    #[test]
+    fn renders_local_and_remote_aliases_without_publishing_postgres() {
+        let mut config = StarryConfig::default();
+        for (host, prefix) in [("app", "fd80:1:1::/48"), ("edge", "fd80:1:2::/48")] {
+            config.network.mesh.insert(host.into(), serde_yaml_ng::from_str(&format!(
+                "address: 198.18.0.1\nendpoint: host.example.invalid:51820\nlisten_port: 51820\npublic_key: fake\ncontainer_prefix: '{prefix}'"
+            )).unwrap());
+            config.hosts.insert(
+                host.into(),
+                serde_yaml_ng::from_str(
+                    "address: host.example.invalid\nssh: {login: starry, key: /tmp/key}",
+                )
+                .unwrap(),
+            );
+        }
+        let cipher = crate::crypto::encrypt_secret(&[7; 32], "enc.orders", "secret").unwrap();
+        config.enc.insert("orders".into(), cipher.clone());
+        let mut binding = binding();
+        binding.password = cipher;
+        binding.instance = Some("app".into());
+        config.services.insert(
+            "api".into(),
+            crate::config::ServiceConfig {
+                image: "alpine:3".into(),
+                placement: crate::config::Placement {
+                    hosts: vec!["edge".into()],
+                    mesh_port: None,
+                    database: Some(binding),
+                },
+                options: Mapping::new(),
+            },
+        );
+        config.validate_postgres().unwrap();
+        let address = config.postgres_bindings().unwrap()[0].3.address;
+        let records = config.private_dns_hosts().unwrap();
+        assert!(records.contains(&format!(
+            "{address} db.api.edge.apps.starry database.api.edge.apps.starry"
+        )));
+        assert!(records.contains(&format!("{address} postgres-app.app.starry")));
+        let composed = config.compose_for("edge").unwrap();
+        assert!(composed["services"]["api"]["ports"].is_null());
+        assert_eq!(
+            composed["services"]["api"]["dns_search"][0].as_str(),
+            Some("api.edge.apps.starry")
+        );
+        let uri = composed["services"]["api"]["environment"]["DatabaseConnection"]
+            .as_str()
+            .unwrap();
+        assert!(uri.contains("%3Credacted%3E"));
+    }
+}

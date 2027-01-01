@@ -404,6 +404,7 @@ edge_ip=$(pg_query 22221 postgres-fixture-local-client-1 'SELECT inet_server_add
 app_ip=$(pg_query 22222 postgres-fixture-local-client-1 'SELECT inet_server_addr()')
 remote_ip=$(pg_query 22221 postgres-fixture-remote-client-1 'SELECT inet_server_addr()')
 [[ $edge_ip == fd80:1:1:* && $app_ip == fd80:1:2:* && $remote_ip == "$app_ip" ]]
+[[ $(pg_query 22221 postgres-fixture-remote-client-1 'SELECT inet_client_addr()') == fd80:1:1:* ]]
 [[ $(pg_query 22222 postgres-fixture-local-client-1 'SELECT count(*) FROM pg_extension') == 4 ]]
 pg_query 22222 postgres-fixture-local-client-1 'CREATE TABLE retained AS SELECT 42 AS value'
 "$starry" -c "$pg_config" db up app

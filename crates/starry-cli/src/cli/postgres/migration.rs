@@ -194,7 +194,8 @@ impl App<'_> {
     }
 
     fn execute(&self, script: &str, extra: &[&str], input: &str) -> Result<(), Error> {
-        docker::apply(&mut self.remote(script, extra)?, input)
+        let mut command = self.remote(script, extra)?;
+        docker::apply(&mut command, input)
     }
 
     fn capture_plan(&self, token: &str, sync: bool, input: &str) -> Result<String, Error> {

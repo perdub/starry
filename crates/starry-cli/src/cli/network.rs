@@ -165,13 +165,14 @@ subnet=$1 dns=$2
 network=starry-private
 container=starry-private-dns
 if docker network inspect "$network" >/dev/null 2>&1; then
-    actual=$(docker network inspect --format '{{index .Labels "starry.private"}} {{range .IPAM.Config}}{{.Subnet}}{{end}} {{index .Options "com.docker.network.bridge.name"}}' "$network")
-    [ "$actual" = "true $subnet starry-v6" ] || {
+    actual=$(docker network inspect --format '{{index .Labels "starry.private"}} {{range .IPAM.Config}}{{.Subnet}}{{end}} {{index .Options "com.docker.network.bridge.name"}} {{index .Options "com.docker.network.bridge.enable_ip_masquerade"}}' "$network")
+    [ "$actual" = "true $subnet starry-v6 false" ] || {
         echo "Existing starry-private network does not match the requested prefix" >&2; exit 1;
     }
 else
     docker network create --label starry.private=true --driver bridge --ipv4=false --ipv6 --subnet "$subnet" \
         --opt com.docker.network.bridge.name=starry-v6 \
+        --opt com.docker.network.bridge.enable_ip_masquerade=false \
         --opt com.docker.network.bridge.gateway_mode_ipv6=nat-unprotected "$network" >/dev/null
 fi
 
