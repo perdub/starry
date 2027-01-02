@@ -86,14 +86,16 @@ pub(super) fn run(
         stopped = true;
         app.execute(COMPOSE_ACTION, &["stop"], &from)?;
         frozen = true;
-        database_step(config, path, &source, binding, FREEZE)?;
+        database_step(config, path, &source, binding, token, FREEZE)?;
         let mut export = database_command(config, path, &source, EXPORT, &[&binding.name])?;
         let mut child = export.stdin(Stdio::null()).stdout(Stdio::piped()).spawn()?;
         let copied = std::io::copy(&mut child.stdout.take().expect("piped stdout"), &mut backup);
         if !child.wait()?.success() {
             return Err("PostgreSQL migration export failed".into());
         }
-        copied?;
+        if copied? == 0 {
+            return Err("PostgreSQL migration export produced an empty archive".into());
+        }
         backup.seek(SeekFrom::Start(0))?;
         let mut restore = database_command(
             config,
@@ -109,7 +111,7 @@ pub(super) fn run(
         {
             return Err("PostgreSQL migration restore failed".into());
         }
-        database_step(config, path, &target, binding, VERIFY)?;
+        database_step(config, path, &target, binding, token, VERIFY)?;
 
         network::private_up(config, host, path)?;
         app.execute(SWITCH, &[], "")?;
@@ -132,7 +134,7 @@ pub(super) fn run(
         }
         let recovered = (|| -> Result<(), Error> {
             if frozen {
-                database_step(config, path, &source, binding, THAW)?;
+                database_step(config, path, &source, binding, token, THAW)?;
             }
             if stopped {
                 network::private_up(&previous, host, path)?;
@@ -160,6 +162,7 @@ fn database_step(
     path: &Path,
     instance: &starry_core::postgres::Instance,
     binding: &DatabaseBinding,
+    token: &str,
     script: &str,
 ) -> Result<(), Error> {
     let mut command = database_command(
@@ -167,7 +170,7 @@ fn database_step(
         path,
         instance,
         script,
-        &[&binding.name, &binding.user],
+        &[&binding.name, &binding.user, token],
     )?;
     docker::apply(&mut command, "")
 }
@@ -291,6 +294,10 @@ fi
 "#;
 
 const FREEZE: &str = r#"
+directory="/var/lib/starry/postgres/$container/migrations"
+install -d -m 700 "$directory"
+state="$directory/$1"
+[ ! -e "$state" ] || { echo "The source database already has a migration record" >&2; exit 1; }
 admin -d postgres -v "db=$1" -v "login=$2" <<'SQL'
 SELECT NOT EXISTS (
     SELECT FROM pg_roles
@@ -303,6 +310,16 @@ SELECT NOT EXISTS (
 \echo Another login still has access to the source database. Stop external writers before moving it.
 SELECT 1 / 0;
 \endif
+SELECT rolcanlogin AS enabled FROM pg_roles WHERE rolname = :'login' \gset
+\if :enabled
+\else
+\echo Source role is already disabled
+SELECT 1 / 0;
+\endif
+SQL
+umask 077
+printf "%s\n" "$3" > "$state"
+admin -d postgres -v "db=$1" -v "login=$2" <<'SQL'
 ALTER ROLE :"login" NOLOGIN;
 SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = :'db';
 SELECT count(*) = 0 AS idle FROM pg_stat_activity WHERE datname = :'db' \gset
@@ -315,9 +332,12 @@ SQL
 "#;
 
 const THAW: &str = r#"
+state="/var/lib/starry/postgres/$container/migrations/$1"
+[ -f "$state" ] && [ "$(cat "$state")" = "$3" ] || exit 0
 admin -d postgres -v "login=$2" <<'SQL'
 ALTER ROLE :"login" LOGIN;
 SQL
+rm -f -- "$state"
 "#;
 
 const VERIFY: &str = r#"

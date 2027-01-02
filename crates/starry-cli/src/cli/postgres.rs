@@ -334,7 +334,7 @@ exec docker exec -it -u postgres "$1" psql -X -U "$reader" -d "$2"
 
 const RESTORE: &str = r#"
 database=$1 owner=$2
-objects=$(admin -d "$database" -Atqc "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND c.relkind IN ('r','p','S','v','m','f')")
+objects=$(admin -d "$database" -Atqc "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND c.relkind IN ('r','p','S','v','m','f')" </dev/null)
 [ "$objects" = 0 ] || { echo "Restore requires an empty database" >&2; exit 1; }
 docker exec -u postgres -i "$container" sh -eu -c '
     archive=$(mktemp)

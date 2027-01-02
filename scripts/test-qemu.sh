@@ -118,7 +118,12 @@ chmod a+r /etc/apt/keyrings/docker.asc
 printf 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/%s %s stable\n' \
     "$ID" "$VERSION_CODENAME" > /etc/apt/sources.list.d/docker.list
 apt-get -o Acquire::Languages=none update -q
-apt-get install -y -q --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin
+apt-get install -y -q --no-install-recommends docker-ce docker-ce-cli containerd.io
+install -d /usr/local/lib/docker/cli-plugins
+curl -fsSL --retry 3 https://github.com/docker/compose/releases/download/v2.35.1/docker-compose-linux-x86_64 \
+    -o /usr/local/lib/docker/cli-plugins/docker-compose
+chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose
+docker compose version
 printf 'net.ipv6.conf.all.forwarding=1\n' > /etc/sysctl.d/90-starry-fixture.conf
 sysctl -p /etc/sysctl.d/90-starry-fixture.conf
 usermod -aG docker starry
